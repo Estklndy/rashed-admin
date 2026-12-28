@@ -51,6 +51,9 @@
     .part{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;padding:3px 0;border-bottom:1px solid #f1f5f9}
     .part em{font-style:normal;color:#64748b;background:#f1f5f9;border-radius:6px;padding:1px 6px;font-size:11px}
     .parts-note{font-size:11px;color:#64748b;margin-top:6px}
+    .grace{font-size:11.5px;margin-top:6px;border-radius:8px;padding:5px 8px}
+    .grace.late{background:#fff1f2;color:#9f1239}
+    .grace.ok{background:#f1f5f9;color:#475569}
 </style>
 </head>
 <body>
@@ -146,6 +149,10 @@
                    date: val(f.date), time: val(f.time) || val(f.slot), notes: val(f.notes),
                    status: val(f.status)||"new", createdAtMs: val(f.createdAtMs), code: val(f.code),
                    uid: val(f.uid), vehicleId: val(f.vehicleId),
+                   slotAtMs: Number(val(f.slotAtMs)) || 0,
+                   graceMinutes: Number(val(f.graceMinutes)) || 30,
+                   noShowAtMs: Number(val(f.noShowAtMs)) || 0,
+                   noShowBy: val(f.noShowBy),
                    /* المستهلكات: الاسم والوحدة بس — من غير سعر أو كمية */
                    consumables: ((f.consumables && f.consumables.arrayValue && f.consumables.arrayValue.values) || []).map(function(v){
                      var m = (v.mapValue && v.mapValue.fields) || {};
@@ -178,14 +185,14 @@
     if (!shown.length){ list.innerHTML = '<div class="empty">مفيش حجوزات في القسم ده.</div>'; return; }
     list.innerHTML = shown.map(function(r){
       var earlier = rows.filter(function(x){ return x.phone && x.phone === r.phone; }).length - 1;
-      var chip = {new:"جديد", accepted:"مقبول", declined:"مرفوض", rescheduled:"ميعاد بديل"}[r.status] || r.status;
+      var chip = {new:"جديد", accepted:"مقبول", declined:"مرفوض", rescheduled:"ميعاد بديل", no_show:"لم يحضر — لاغي", noshow:"لم يحضر — لاغي"}[r.status] || r.status;
       return '<div class="card">' +
         '<div class="row"><div><div class="name">' + esc(r.name || "بدون اسم") + '</div>' +
         '<div class="phone"><a href="tel:' + esc(r.phone) + '" style="color:inherit">' + esc(r.phone) + '</a></div></div>' +
         '<span class="chip ' + esc(r.status) + '">' + esc(chip) + '</span></div>' +
         '<div class="meta">' +
           '<div>' + esc(r.vehicle || "—") + (r.chassis ? ' · شاسيه ' + esc(r.chassis) : "") + '</div>' +
-          '<div>' + esc(r.service || "—") + ' · فرع ' + esc(r.branch || "—") + '</div>' +
+          '<div>' + esc(r.service || "—") + ' · ' + (String(r.branch||"").indexOf("فرع") === 0 ? esc(r.branch) : 'فرع ' + esc(r.branch || "—")) + '</div>' +
           '<div>' + esc(fmtDate(r.date)) + (r.time ? ' · ' + esc(r.time) : "") + ' · ' + ago(r.createdAtMs) + '</div>' +
           (r.notes ? '<div>ملاحظات: ' + esc(r.notes) + '</div>' : "") +
         '</div>' +
@@ -194,7 +201,20 @@
             r.consumables.map(function(p){ return '<div class="part"><span>' + esc(p.name) + '</span><em>' + esc(p.unit) + '</em></div>'; }).join("") +
             '<div class="parts-note">الموظف يراجع القطع ويحدد سعرها قبل ما تتضاف للتقدير.</div></div>'
           : "") +
+        (function(){
+          if (!r.slotAtMs) return "";
+          var graceEnd = r.slotAtMs + (r.graceMinutes || 30) * 60000;
+          if (r.status === "no_show" || r.status === "noshow") {
+            return '<div class="grace late">لاغي — لم يحضر. اتسجل ' + (r.noShowAtMs ? ts(r.noShowAtMs) : "") + (r.noShowBy ? ' بواسطة ' + esc(r.noShowBy) : '') + '</div>';
+          }
+          if (Date.now() > graceEnd) {
+            return '<div class="grace late">فات وقت السماح (' + (r.graceMinutes || 30) + ' دقيقة بعد الموعد) — تقدر تسجله «لم يحضر — لاغي».</div>';
+          }
+          return '<div class="grace ok">داخل وقت السماح لحد ' + ts(graceEnd) + '</div>';
+        })() +
         '<div class="actions">' +
+          (((r.status === "new" || r.status === "accepted" || r.status === "rescheduled") && r.slotAtMs && Date.now() > r.slotAtMs + (r.graceMinutes || 30) * 60000)
+            ? '<button class="no" data-act="noshow" data-id="' + r.id + '">لم يحضر — لاغي</button>' : '') +
           (r.status === "accepted" ? '<button class="ok" data-act="create_order" data-id="' + r.id + '">إنشاء أمر شغل</button>' : '') +
           '<button class="ok" data-act="accepted" data-id="' + r.id + '">قبول</button>' +
           '<button class="alt" data-act="rescheduled" data-id="' + r.id + '">ميعاد بديل</button>' +
@@ -223,7 +243,20 @@
         '<div>المرحلة الحالية: ' + esc(last ? stageLabel(last.stage) : "—") + (last ? ' · ' + ts(last.atMs) + ' · ' + esc(last.by||"") : '') + '</div>' +
         (st.length > 1 ? '<div>الزمن حتى الآن: ' + dur(Number(st[0].atMs), Number(last.atMs)) + '</div>' : '') +
         '</div>' +
+        (function(){
+          if (!r.slotAtMs) return "";
+          var graceEnd = r.slotAtMs + (r.graceMinutes || 30) * 60000;
+          if (r.status === "no_show" || r.status === "noshow") {
+            return '<div class="grace late">لاغي — لم يحضر. اتسجل ' + (r.noShowAtMs ? ts(r.noShowAtMs) : "") + (r.noShowBy ? ' بواسطة ' + esc(r.noShowBy) : '') + '</div>';
+          }
+          if (Date.now() > graceEnd) {
+            return '<div class="grace late">فات وقت السماح (' + (r.graceMinutes || 30) + ' دقيقة بعد الموعد) — تقدر تسجله «لم يحضر — لاغي».</div>';
+          }
+          return '<div class="grace ok">داخل وقت السماح لحد ' + ts(graceEnd) + '</div>';
+        })() +
         '<div class="actions">' +
+          (((r.status === "new" || r.status === "accepted" || r.status === "rescheduled") && r.slotAtMs && Date.now() > r.slotAtMs + (r.graceMinutes || 30) * 60000)
+            ? '<button class="no" data-act="noshow" data-id="' + r.id + '">لم يحضر — لاغي</button>' : '') +
           (!closed && next ? '<button class="ok" data-act="advance" data-id="' + o.id + '" data-stage="' + next[0] + '">' + esc(next[1]) + '</button>' : '') +
           (!closed ? '<button class="alt" data-act="close" data-id="' + o.id + '">إغلاق واعتماد</button>' : '') +
         '</div></div>';
@@ -296,6 +329,33 @@
       .catch(function(e){ alert("تعذر إغلاق الأمر: " + e.message); });
   }
 
+  function markNoShow(id){
+    var now = Date.now();
+    var fields = {
+      status: { stringValue: "no_show" },
+      noShowAtMs: { integerValue: String(now) },
+      noShowBy: { stringValue: staffEmail || "" },
+      decidedAtMs: { integerValue: String(now) }
+    };
+    var mask = ["status","noShowAtMs","noShowBy","decidedAtMs"].map(function(f){ return "updateMask.fieldPaths=" + f; }).join("&");
+    return fetch(BASE + "/bookings/" + id + "?" + mask, {
+      method:"PATCH", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
+      body: JSON.stringify({ fields: fields })
+    }).then(function(r){ if(!r.ok) throw new Error("update failed "+r.status); })
+      .then(function(){
+        var sf = { status:{ stringValue:"no_show" }, by:{ stringValue: staffEmail || "" }, atMs:{ integerValue: String(now) },
+                   note:{ stringValue:"لم يحضر خلال وقت السماح" } };
+        var parts = ["updateMask.fieldPaths=status","updateMask.fieldPaths=by","updateMask.fieldPaths=atMs","updateMask.fieldPaths=note"];
+        return fetch(BASE + "/booking_status/" + id + "?" + parts.join("&"), {
+          method:"PATCH", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
+          body: JSON.stringify({ fields: sf })
+        });
+      })
+      .then(function(){ return loadBookings(); })
+      .then(render)
+      .catch(function(err){ alert("تعذر الحفظ: " + err.message); });
+  }
+
   function decide(id, status, proposedDate, proposedTime, note){
     var fields = { status: { stringValue: status }, decidedAtMs: { integerValue: String(Date.now()) } };
     if (note) fields.adminNotes = { stringValue: note };
@@ -343,6 +403,10 @@
     if (act === "create_order"){ createOrder(id); return; }
     if (act === "advance"){ advanceOrder(id, b.getAttribute("data-stage")); return; }
     if (act === "close"){ closeOrder(id); return; }
+    if (act === "noshow"){
+      if (!confirm("تسجيل الحجز «لم يحضر — لاغي»؟ العميل عدّى وقت السماح.")) return;
+      markNoShow(id); return;
+    }
     if (act === "rescheduled"){
       var d = prompt("التاريخ المقترح (يوم/شهر/سنة):"); if(!d) return;
       var t = prompt("الوقت المقترح (مثال 12:30 م):") || "";
