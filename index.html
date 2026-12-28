@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0F172A">
+<title>إدارة حجوزات راشد جروب</title>
+<style>
+  :root{--navy:#0F172A;--red:#E11D2E;--bg:#F4F6FA;--card:#fff;--ink:#0F172A;--muted:#64748B;--line:#E2E8F0;
+        --green:#0F766E;--amber:#B45309;--radius:16px}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:"Segoe UI",Tahoma,"Noto Naskh Arabic",Arial,sans-serif;font-size:16px;line-height:1.5}
+  header{background:var(--navy);color:#fff;padding:16px 18px;display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:10}
+  header .logo{width:38px;height:38px;border-radius:11px;background:var(--red);display:grid;place-items:center;font-weight:800;font-size:14px}
+  header h1{font-size:16px;margin:0;font-weight:700}
+  header .sub{font-size:12px;color:#94A3B8}
+  header .spacer{flex:1}
+  header button{background:rgba(255,255,255,.12);color:#fff;border:0;border-radius:10px;padding:8px 12px;font-family:inherit;font-size:13px;font-weight:600}
+  main{max-width:760px;margin:0 auto;padding:16px 14px 60px}
+  .card{background:var(--card);border-radius:var(--radius);padding:16px;box-shadow:0 1px 2px rgba(15,23,42,.06),0 8px 20px rgba(15,23,42,.05);margin-bottom:12px}
+  .row{display:flex;gap:10px;align-items:flex-start;justify-content:space-between}
+  .name{font-weight:700;font-size:16px}
+  .phone{font-size:13px;color:var(--muted);direction:ltr;text-align:right}
+  .meta{font-size:13px;color:var(--muted);margin-top:6px;display:grid;gap:3px}
+  .chip{font-size:11.5px;font-weight:700;padding:4px 10px;border-radius:999px;white-space:nowrap}
+  .chip.new{background:#FEF2F2;color:var(--red)}
+  .chip.accepted{background:#ECFDF5;color:var(--green)}
+  .chip.declined{background:#F1F5F9;color:var(--muted)}
+  .chip.rescheduled{background:#FFFBEB;color:var(--amber)}
+  .actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+  .actions button{flex:1;min-width:96px;font-family:inherit;font-size:13.5px;font-weight:700;border-radius:12px;border:1px solid var(--line);background:#fff;padding:10px 12px;color:var(--ink)}
+  .actions .ok{background:var(--green);border-color:var(--green);color:#fff}
+  .actions .no{background:#fff;color:#B91C1C;border-color:#FCA5A5}
+  .actions .alt{background:#FFFBEB;border-color:#FCD34D;color:#92400E}
+  .field{margin-bottom:12px}
+  .field label{display:block;font-size:13px;font-weight:600;margin-bottom:6px}
+  .field input{width:100%;padding:12px 14px;border:1px solid var(--line);border-radius:12px;font-family:inherit;font-size:15px;background:#fff}
+  .btn{width:100%;padding:13px;border:0;border-radius:12px;background:var(--navy);color:#fff;font-family:inherit;font-size:15px;font-weight:700}
+  .btn[disabled]{opacity:.55}
+  .muted{color:var(--muted);font-size:13px}
+  .err{background:#FEF2F2;color:#B91C1C;border-radius:12px;padding:11px 13px;font-size:13px;margin-bottom:12px}
+  .empty{text-align:center;color:var(--muted);padding:40px 10px;font-size:14px}
+  .history{font-size:12.5px;color:var(--muted);margin-top:10px;border-top:1px dashed var(--line);padding-top:8px}
+  .tabs{display:flex;gap:8px;margin-bottom:12px;overflow:auto}
+  .tabs button{font-family:inherit;font-size:13px;font-weight:600;padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:#fff;color:var(--ink);white-space:nowrap}
+  .tabs button[aria-pressed="true"]{background:var(--navy);color:#fff;border-color:var(--navy)}
+  #login{max-width:380px;margin:8vh auto 0}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">RG</div>
+  <div>
+    <h1>إدارة الحجوزات</h1>
+    <div class="sub">راشد جروب · عملاء 16618</div>
+  </div>
+  <div class="spacer"></div>
+  <button id="logout" style="display:none">خروج</button>
+</header>
+<main>
+  <div id="login" class="card" style="display:none">
+    <h2 style="margin:0 0 4px;font-size:18px">دخول الموظفين</h2>
+    <p class="muted" style="margin:0 0 16px">الإيميل وكلمة السر الخاصة بالإدارة.</p>
+    <div id="loginErr" class="err" style="display:none"></div>
+    <form id="loginForm">
+      <div class="field"><label for="email">الإيميل</label><input id="email" type="email" autocomplete="username" required></div>
+      <div class="field"><label for="password">كلمة السر</label><input id="password" type="password" autocomplete="current-password" required></div>
+      <button class="btn" id="loginBtn" type="submit">دخول</button>
+    </form>
+  </div>
+
+  <div id="board" style="display:none">
+    <div class="tabs" id="tabs">
+      <button data-filter="new" aria-pressed="true">جديد</button>
+      <button data-filter="accepted" aria-pressed="false">مقبول</button>
+      <button data-filter="rescheduled" aria-pressed="false">ميعاد بديل</button>
+      <button data-filter="declined" aria-pressed="false">مرفوض</button>
+      <button data-filter="all" aria-pressed="false">الكل</button>
+    </div>
+    <div id="list"></div>
+  </div>
+</main>
+
+<script>
+(function(){
+  var CFG = { projectId:"rashed-group-c2519", apiKey:"AIzaSyCcrmvkudD5Jp6U3YPlwm-7t9BaXO8HqtY", databaseId:"(default)" };
+  var BASE = "https://firestore.googleapis.com/v1/projects/" + CFG.projectId + "/databases/" + encodeURIComponent(CFG.databaseId) + "/documents";
+  var AUTH = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + CFG.apiKey;
+  var token = null, rows = [], filter = "new";
+
+  function $(id){ return document.getElementById(id); }
+  function esc(s){ return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
+  function val(f){ if(!f) return ""; if(f.stringValue!==undefined) return f.stringValue; if(f.integerValue!==undefined) return Number(f.integerValue); if(f.doubleValue!==undefined) return f.doubleValue; return ""; }
+  function ago(ms){ if(!ms) return ""; var m=Math.round((Date.now()-Number(ms))/60000); if(m<1)return "دلوقتي"; if(m<60)return "من "+m+" دقيقة"; var h=Math.round(m/60); if(h<24) return "من "+h+" ساعة"; return "من "+Math.round(h/24)+" يوم"; }
+
+  function signIn(email, password){
+    return fetch(AUTH, { method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({email:email, password:password, returnSecureToken:true}) })
+      .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error((j.error&&j.error.message)||"sign-in failed"); return j; }); });
+  }
+
+  function loadBookings(){
+    var body = { structuredQuery: {
+      from: [{ collectionId: "bookings" }],
+      orderBy: [{ field: { fieldPath: "createdAtMs" }, direction: "DESCENDING" }],
+      limit: 100
+    }};
+    return fetch(BASE + ":runQuery", { method:"POST", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token }, body: JSON.stringify(body) })
+      .then(function(r){ return r.json(); })
+      .then(function(items){
+        rows = (Array.isArray(items)?items:[]).filter(function(x){ return x.document; }).map(function(x){
+          var d = x.document, f = d.fields || {};
+          return { id: d.name.split("/").pop(), name: val(f.name), phone: val(f.phone), vehicle: val(f.vehicle),
+                   chassis: val(f.chassis), branch: val(f.branch), service: val(f.service),
+                   date: val(f.date), time: val(f.time), notes: val(f.notes),
+                   status: val(f.status)||"new", createdAtMs: val(f.createdAtMs) };
+        });
+      });
+  }
+
+  function render(){
+    var list = $("list");
+    var shown = filter === "all" ? rows : rows.filter(function(r){ return r.status === filter; });
+    if (!shown.length){ list.innerHTML = '<div class="empty">مفيش حجوزات في القسم ده.</div>'; return; }
+    list.innerHTML = shown.map(function(r){
+      var earlier = rows.filter(function(x){ return x.phone && x.phone === r.phone; }).length - 1;
+      var chip = {new:"جديد", accepted:"مقبول", declined:"مرفوض", rescheduled:"ميعاد بديل"}[r.status] || r.status;
+      return '<div class="card">' +
+        '<div class="row"><div><div class="name">' + esc(r.name || "بدون اسم") + '</div>' +
+        '<div class="phone"><a href="tel:' + esc(r.phone) + '" style="color:inherit">' + esc(r.phone) + '</a></div></div>' +
+        '<span class="chip ' + esc(r.status) + '">' + esc(chip) + '</span></div>' +
+        '<div class="meta">' +
+          '<div>' + esc(r.vehicle || "—") + (r.chassis ? ' · شاسيه ' + esc(r.chassis) : "") + '</div>' +
+          '<div>' + esc(r.service || "—") + ' · فرع ' + esc(r.branch || "—") + '</div>' +
+          '<div>' + esc(r.date || "—") + (r.time ? ' · ' + esc(r.time) : "") + ' · ' + ago(r.createdAtMs) + '</div>' +
+          (r.notes ? '<div>ملاحظات: ' + esc(r.notes) + '</div>' : "") +
+        '</div>' +
+        '<div class="actions">' +
+          '<button class="ok" data-act="accepted" data-id="' + r.id + '">قبول</button>' +
+          '<button class="alt" data-act="rescheduled" data-id="' + r.id + '">ميعاد بديل</button>' +
+          '<button class="no" data-act="declined" data-id="' + r.id + '">رفض</button>' +
+        '</div>' +
+        (earlier > 0 ? '<div class="history">عميل متكرر · ' + earlier + ' حجز قبل كده</div>' : '') +
+      '</div>';
+    }).join("");
+  }
+
+  function decide(id, status, proposedDate, proposedTime, note){
+    var fields = { status: { stringValue: status }, decidedAtMs: { integerValue: String(Date.now()) } };
+    if (note) fields.adminNotes = { stringValue: note };
+    var mask = ["status","decidedAtMs"].concat(note?["adminNotes"]:[]).map(function(f){ return "updateMask.fieldPaths=" + f; }).join("&");
+    return fetch(BASE + "/bookings/" + id + "?" + mask, {
+      method:"PATCH", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
+      body: JSON.stringify({ fields: fields })
+    }).then(function(r){ if(!r.ok) throw new Error("update failed "+r.status); })
+      .then(function(){
+        var sf = { status:{ stringValue: status } };
+        var parts = ["updateMask.fieldPaths=status"];
+        if (proposedDate) { sf.proposedDate = { stringValue: proposedDate }; parts.push("updateMask.fieldPaths=proposedDate"); }
+        if (proposedTime) { sf.proposedTime = { stringValue: proposedTime }; parts.push("updateMask.fieldPaths=proposedTime"); }
+        if (note) { sf.note = { stringValue: note }; parts.push("updateMask.fieldPaths=note"); }
+        return fetch(BASE + "/booking_status/" + id + "?" + parts.join("&"), {
+          method:"PATCH", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
+          body: JSON.stringify({ fields: sf })
+        });
+      })
+      .then(function(){ return loadBookings(); })
+      .then(render)
+      .catch(function(err){ alert("تعذر الحفظ: " + err.message); });
+  }
+
+  $("loginForm").addEventListener("submit", function(e){
+    e.preventDefault();
+    var btn = $("loginBtn"); btn.disabled = true; $("loginErr").style.display = "none";
+    signIn($("email").value.trim(), $("password").value)
+      .then(function(res){ token = res.idToken; sessionStorage.setItem("rg_admin_token", token); showBoard(); })
+      .catch(function(err){ $("loginErr").textContent = "الدخول فشل: " + err.message; $("loginErr").style.display = "block"; })
+      .then(function(){ btn.disabled = false; });
+  });
+
+  $("tabs").addEventListener("click", function(e){
+    var b = e.target.closest("button[data-filter]"); if(!b) return;
+    filter = b.getAttribute("data-filter");
+    Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function(x){ x.setAttribute("aria-pressed", String(x === b)); });
+    render();
+  });
+
+  $("list").addEventListener("click", function(e){
+    var b = e.target.closest("button[data-act]"); if(!b) return;
+    var id = b.getAttribute("data-id"), act = b.getAttribute("data-act");
+    if (act === "rescheduled"){
+      var d = prompt("التاريخ المقترح (يوم/شهر/سنة):"); if(!d) return;
+      var t = prompt("الوقت المقترح (مثال 12:30 م):") || "";
+      var n = prompt("ملاحظة للعميل (اختياري):") || "";
+      decide(id, act, d, t, n);
+      return;
+    }
+    decide(id, act, null, null, act === "declined" ? "مرفوض من الإدارة" : "تم القبول");
+  });
+
+  $("logout").addEventListener("click", function(){ sessionStorage.removeItem("rg_admin_token"); token=null; showLogin(); });
+
+  function showLogin(){ $("login").style.display="block"; $("board").style.display="none"; $("logout").style.display="none"; }
+  function showBoard(){
+    $("login").style.display="none"; $("board").style.display="block"; $("logout").style.display="inline-block";
+    loadBookings().then(render).catch(function(err){
+      $("list").innerHTML = '<div class="empty">تعذر تحميل الحجوزات: ' + esc(err.message) + '</div>';
+    });
+  }
+
+  token = sessionStorage.getItem("rg_admin_token");
+  if (token) showBoard(); else showLogin();
+})();
+</script>
+</body>
+</html>
