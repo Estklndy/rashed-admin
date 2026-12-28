@@ -184,7 +184,7 @@
           var d=x.document, f=d.fields||{}, st=(f.stages&&f.stages.arrayValue&&f.stages.arrayValue.values)||[];
           return { id: d.name.split("/").pop(), orderNo: val(f.orderNo), customerName: val(f.customerName),
             phone: val(f.phone), vehicle: val(f.vehicle), branchName: val(f.branchName), typeLabel: val(f.typeLabel),
-            status: val(f.status)||"open", closedAtMs: val(f.closedAtMs), createdAtMs: val(f.createdAtMs),
+            status: val(f.status)||"open", closedAtMs: val(f.closedAtMs), createdAtMs: val(f.createdAtMs), waitingFor: val(f.waitingFor),
             consumables: ((f.consumables&&f.consumables.arrayValue&&f.consumables.arrayValue.values)||[]).map(function(v){
               var g=(v.mapValue&&v.mapValue.fields)||{};
               return { name: val(g.name), unit: val(g.unit)||"وحدة", price: val(g.price) };
@@ -253,14 +253,26 @@
       var closed = o.status === "closed";
       var now = Date.now();
       var totalMs = st.length > 1 ? (Number(last.atMs)||now) - (Number(st[0].atMs)||now) : 0;
-      /* كل مرحلة: وقتها، اللي عملها، والوقت اللي قعدته قبل الانتقال اللي بعدها */
+      /* كل مرحلة: وقتها، اللي عملها، والوقت اللي قعدته قبل الانتقال اللي بعدها.
+         «تنفيذ الخدمة» مرحلة واحدة ممكن تتقطع بسبب انتظار قطع غيار،
+         فالتكرار بيظهر «استكمال التنفيذ» والوقت بيتحسب مجموع من غير الانتظار. */
+      var seen = {};
+      var execTotal = 0;
       var rows = st.map(function(x, i){
         var nxt = st[i+1];
         var span = nxt ? (Number(nxt.atMs) - Number(x.atMs)) : (closed ? 0 : (now - Number(x.atMs)));
         var isCurrent = i === st.length-1;
+        seen[x.stage] = (seen[x.stage] || 0) + 1;
+        var label = stageLabel(x.stage);
+        if (x.stage === "in_progress" && seen[x.stage] > 1) {
+          var prevKey = st[i-1] ? st[i-1].stage : "";
+          label = prevKey === "waiting_parts" ? "استكمال التنفيذ بعد قطع الغيار" : "استكمال التنفيذ";
+        }
+        if (x.stage === "waiting_parts" && o.waitingFor) label = "انتظار: " + o.waitingFor;
+        if (x.stage === "in_progress" && span > 0) execTotal += span;
         return '<div class="tl' + (isCurrent && !closed ? ' now' : '') + '">' +
           '<span class="tl-dot"></span>' +
-          '<span class="tl-name">' + esc(stageLabel(x.stage)) + '</span>' +
+          '<span class="tl-name">' + esc(label) + '</span>' +
           '<span class="tl-meta">' + ts(x.atMs) + (x.by ? ' · ' + esc(x.by) : '') + '</span>' +
           '<span class="tl-span">' + (nxt ? 'استغرقت ' : (closed ? 'انتهى' : 'شغّال من ')) + (span > 0 ? dur(Number(x.atMs), Number(x.atMs)+span) : '—') + '</span>' +
         '</div>';
@@ -280,7 +292,9 @@
         '<div>' + esc(o.typeLabel || "—") + (o.slot ? ' · استلام العربية ' + esc(o.slot) : '') + (o.km ? ' · ' + esc(o.km) + ' كم' : '') + '</div>' +
         '<div>المرحلة الحالية: <b>' + esc(last ? stageLabel(last.stage) : "—") + '</b>' + (last ? ' · ' + esc(last.by||"") : '') + '</div>' +
         '<div>الوقت من الاستلام لحد دلوقتي: <b>' + (totalMs ? dur(Number(st[0].atMs), Number(last.atMs)||now) : "—") + '</b>' +
-          (longest ? ' · أطول مرحلة: ' + esc(stageLabel(longest.stage)) + ' ' + spanText(longest.span) : '') + '</div>' +
+          (longest ? ' · أطول مرحلة: ' + esc(longest.stage === 'waiting_parts' && o.waitingFor ? 'انتظار ' + o.waitingFor : stageLabel(longest.stage)) + ' ' + spanText(longest.span) : '') + '</div>' +
+        '<div>إجمالي تنفيذ الخدمة: <b>' + spanText(execTotal) + '</b>' +
+          ((o.waitingFor || st.some(function(x){ return x.stage === "waiting_parts"; })) ? ' (الانتظار مش محسوب)' : '') + '</div>' +
         '</div>' +
         '<div class="timeline">' + rows + '</div>' +
         ((o.consumables && o.consumables.length) ?
@@ -343,11 +357,19 @@
   function advanceOrder(id, stage){
     var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
     var st = o.stages.slice().sort(function(a,b){ return (Number(a.atMs)||0)-(Number(b.atMs)||0); });
+    var extra = null;
+    if (stage === "waiting_parts") {
+      var why = prompt("مستنيين إيه؟ (يظهر في سجل المرحلة)") || "";
+      if (why) extra = { waitingFor: { stringValue: why } };
+    }
     st.push({ stage: stage, atMs: Date.now(), by: staffEmail });
     var payload = arr(st.map(function(x){ return { stage:{stringValue:x.stage}, atMs:{integerValue:String(x.atMs)}, by:{stringValue:x.by||""} }; }));
-    return fetch(BASE + "/work_orders/" + id + "?updateMask.fieldPaths=stages", { method:"PATCH",
+    var fields = { stages: payload };
+    var mask = "updateMask.fieldPaths=stages";
+    if (extra) { fields.waitingFor = extra.waitingFor; mask += "&updateMask.fieldPaths=waitingFor"; }
+    return fetch(BASE + "/work_orders/" + id + "?" + mask, { method:"PATCH",
       headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
-      body: JSON.stringify({ fields: { stages: payload } }) })
+      body: JSON.stringify({ fields: fields }) })
       .then(function(r){ if(!r.ok) throw new Error("update "+r.status); return loadWorkOrders(); })
       .then(render)
       .catch(function(e){ alert("تعذر تحديث المرحلة: " + e.message); });
