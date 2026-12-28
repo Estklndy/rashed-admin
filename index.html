@@ -54,6 +54,7 @@
     .grace{font-size:11.5px;margin-top:6px;border-radius:8px;padding:5px 8px}
     .grace.late{background:#fff1f2;color:#9f1239}
     .grace.ok{background:#f1f5f9;color:#475569}
+    .part input.price{width:74px;border:1px solid #e2e8f0;border-radius:8px;padding:4px 6px;font-size:12px;font-family:inherit;text-align:center}
 </style>
 </head>
 <body>
@@ -150,6 +151,8 @@
                    status: val(f.status)||"new", createdAtMs: val(f.createdAtMs), code: val(f.code),
                    uid: val(f.uid), vehicleId: val(f.vehicleId),
                    slotAtMs: Number(val(f.slotAtMs)) || 0,
+                   brand: val(f.brand), model: val(f.model), catalogModel: val(f.catalogModel),
+                   vehicleYear: val(f.vehicleYear), km: val(f.km), notes2: val(f.notes),
                    graceMinutes: Number(val(f.graceMinutes)) || 30,
                    noShowAtMs: Number(val(f.noShowAtMs)) || 0,
                    noShowBy: val(f.noShowBy),
@@ -173,6 +176,10 @@
           return { id: d.name.split("/").pop(), orderNo: val(f.orderNo), customerName: val(f.customerName),
             phone: val(f.phone), vehicle: val(f.vehicle), branchName: val(f.branchName), typeLabel: val(f.typeLabel),
             status: val(f.status)||"open", closedAtMs: val(f.closedAtMs), createdAtMs: val(f.createdAtMs),
+            consumables: ((f.consumables&&f.consumables.arrayValue&&f.consumables.arrayValue.values)||[]).map(function(v){
+              var g=(v.mapValue&&v.mapValue.fields)||{};
+              return { name: val(g.name), unit: val(g.unit)||"وحدة", price: val(g.price) };
+            }).filter(function(x){ return !!x.name; }),
             stages: st.map(function(v){ var g=(v.mapValue&&v.mapValue.fields)||{}; return { stage: val(g.stage), atMs: val(g.atMs), by: val(g.by) }; }) };
         });
       });
@@ -219,6 +226,7 @@
           '<button class="ok" data-act="accepted" data-id="' + r.id + '">قبول</button>' +
           '<button class="alt" data-act="rescheduled" data-id="' + r.id + '">ميعاد بديل</button>' +
           '<button class="no" data-act="declined" data-id="' + r.id + '">رفض</button>' +
+          '<button class="alt" data-act="delete" data-id="' + r.id + '">حذف</button>' +
         '</div>' +
         (earlier > 0 ? '<div class="history">عميل متكرر · ' + earlier + ' حجز قبل كده</div>' : '') +
       '</div>';
@@ -243,20 +251,13 @@
         '<div>المرحلة الحالية: ' + esc(last ? stageLabel(last.stage) : "—") + (last ? ' · ' + ts(last.atMs) + ' · ' + esc(last.by||"") : '') + '</div>' +
         (st.length > 1 ? '<div>الزمن حتى الآن: ' + dur(Number(st[0].atMs), Number(last.atMs)) + '</div>' : '') +
         '</div>' +
-        (function(){
-          if (!r.slotAtMs) return "";
-          var graceEnd = r.slotAtMs + (r.graceMinutes || 30) * 60000;
-          if (r.status === "no_show" || r.status === "noshow") {
-            return '<div class="grace late">لاغي — لم يحضر. اتسجل ' + (r.noShowAtMs ? ts(r.noShowAtMs) : "") + (r.noShowBy ? ' بواسطة ' + esc(r.noShowBy) : '') + '</div>';
-          }
-          if (Date.now() > graceEnd) {
-            return '<div class="grace late">فات وقت السماح (' + (r.graceMinutes || 30) + ' دقيقة بعد الموعد) — تقدر تسجله «لم يحضر — لاغي».</div>';
-          }
-          return '<div class="grace ok">داخل وقت السماح لحد ' + ts(graceEnd) + '</div>';
-        })() +
+        ((o.consumables && o.consumables.length) ?
+          '<div class="parts"><div class="parts-h">مستهلكات على أمر الشغل (' + o.consumables.length + ')</div>' +
+          o.consumables.map(function(pp, i){ return '<div class="part"><span>' + esc(pp.name) + '</span><em>' + esc(pp.unit) + '</em>' +
+            '<input class="price" data-price="' + i + '" inputmode="decimal" placeholder="السعر" value="' + esc(pp.price || "") + '"' + (closed ? ' disabled' : '') + '></div>'; }).join("") +
+          (closed ? '' : '<button class="ok" data-act="saveprices" data-id="' + o.id + '" style="margin-top:8px">حفظ أسعار المستهلكات</button>') +
+          '</div>' : '') +
         '<div class="actions">' +
-          (((r.status === "new" || r.status === "accepted" || r.status === "rescheduled") && r.slotAtMs && Date.now() > r.slotAtMs + (r.graceMinutes || 30) * 60000)
-            ? '<button class="no" data-act="noshow" data-id="' + r.id + '">لم يحضر — لاغي</button>' : '') +
           (!closed && next ? '<button class="ok" data-act="advance" data-id="' + o.id + '" data-stage="' + next[0] + '">' + esc(next[1]) + '</button>' : '') +
           (!closed ? '<button class="alt" data-act="close" data-id="' + o.id + '">إغلاق واعتماد</button>' : '') +
         '</div></div>';
@@ -279,6 +280,20 @@
       branchName: { stringValue: r.branch || "" },
       typeLabel: { stringValue: r.service || "" },
       date: { stringValue: r.date || "" },
+      /* المواعيد وأوقات التسليم بتيجي من الحجز، مش بتتكتب تاني */
+      slot: { stringValue: r.time || "" },
+      slotAtMs: { integerValue: String(r.slotAtMs || 0) },
+      graceMinutes: { integerValue: String(r.graceMinutes || 30) },
+      closeHour: { integerValue: "18" },
+      /* بيانات العربية زي ما العميل كتبها */
+      brand: { stringValue: r.brand || "" },
+      model: { stringValue: r.model || "" },
+      catalogModel: { stringValue: r.catalogModel || "" },
+      vehicleYear: { stringValue: r.vehicleYear || "" },
+      vehiclePlate: { stringValue: r.chassis || "" },
+      chassis: { stringValue: r.chassis || "" },
+      km: { stringValue: r.km || "" },
+      complaint: { stringValue: r.notes || "" },
       status: { stringValue: "open" },
       approved: { booleanValue: false },
       createdAtMs: { integerValue: String(now) },
@@ -327,6 +342,29 @@
       .then(function(r){ if(!r.ok) throw new Error("close "+r.status); return loadWorkOrders(); })
       .then(render)
       .catch(function(e){ alert("تعذر إغلاق الأمر: " + e.message); });
+  }
+
+  function savePrices(id, btn){
+    var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
+    var card = btn.closest(".card");
+    var inputs = card ? card.querySelectorAll("input[data-price]") : [];
+    var list = (o.consumables || []).map(function(pp, i){
+      var inp = inputs[i];
+      var price = inp ? String(inp.value || "").trim() : "";
+      return { name: pp.name, unit: pp.unit, needsQuote: !price, price: price };
+    });
+    var fields = { consumables: arr(list.map(function(pp){
+      var f = { name: { stringValue: pp.name }, unit: { stringValue: pp.unit }, needsQuote: { booleanValue: pp.needsQuote } };
+      if (pp.price) f.price = { stringValue: pp.price };
+      return f;
+    })) };
+    var mask = "updateMask.fieldPaths=consumables";
+    return fetch(BASE + "/work_orders/" + id + "?" + mask, { method:"PATCH",
+      headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
+      body: JSON.stringify({ fields: fields }) })
+      .then(function(r){ if(!r.ok) throw new Error("save "+r.status); return loadWorkOrders(); })
+      .then(render)
+      .catch(function(e){ alert("تعذر حفظ الأسعار: " + e.message); });
   }
 
   function markNoShow(id){
@@ -403,6 +441,14 @@
     if (act === "create_order"){ createOrder(id); return; }
     if (act === "advance"){ advanceOrder(id, b.getAttribute("data-stage")); return; }
     if (act === "close"){ closeOrder(id); return; }
+    if (act === "saveprices"){ savePrices(id, b); return; }
+    if (act === "delete"){
+      if (!confirm("حذف الحجز نهائي؟")) return;
+      fetch(BASE + "/bookings/" + id, { method:"DELETE", headers:{ Authorization:"Bearer "+token } })
+        .then(function(r){ if(!r.ok) throw new Error("delete "+r.status); return loadBookings(); })
+        .then(render).catch(function(e){ alert("تعذر الحذف: " + e.message); });
+      return;
+    }
     if (act === "noshow"){
       if (!confirm("تسجيل الحجز «لم يحضر — لاغي»؟ العميل عدّى وقت السماح.")) return;
       markNoShow(id); return;
