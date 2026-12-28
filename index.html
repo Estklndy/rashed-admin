@@ -55,6 +55,14 @@
     .grace.late{background:#fff1f2;color:#9f1239}
     .grace.ok{background:#f1f5f9;color:#475569}
     .part input.price{width:74px;border:1px solid #e2e8f0;border-radius:8px;padding:4px 6px;font-size:12px;font-family:inherit;text-align:center}
+    .timeline{margin-top:10px;border-top:1px dashed #e2e8f0;padding-top:8px}
+    .tl{display:grid;grid-template-columns:14px 1fr auto;grid-column-gap:8px;align-items:center;padding:5px 0;position:relative}
+    .tl-dot{width:9px;height:9px;border-radius:50%;background:#cbd5e1;margin-inline-start:2px}
+    .tl.now .tl-dot{background:#16a34a;box-shadow:0 0 0 3px #dcfce7}
+    .tl-name{font-size:13px;color:#0f172a;font-weight:600}
+    .tl-meta{grid-column:2;font-size:11px;color:#64748b}
+    .tl-span{grid-column:3;grid-row:1 / span 2;font-size:11px;color:#475569;background:#f1f5f9;border-radius:8px;padding:3px 7px;white-space:nowrap}
+    .tl.now .tl-span{background:#dcfce7;color:#166534}
 </style>
 </head>
 <body>
@@ -118,6 +126,7 @@
   }
   function ts(v){ var n=Number(v)||0; var d=new Date(n); if(!n) return ""; var p=function(x){return String(x).padStart(2,"0");};
     return p(d.getDate())+"/"+p(d.getMonth()+1)+"/"+d.getFullYear()+" "+p(d.getHours())+":"+p(d.getMinutes()); }
+  function spanText(ms){ var m=Math.round((Number(ms)||0)/60000); if(m<=0) return "—"; if(m<60) return m+" د"; var h=Math.floor(m/60); return h+" س "+(m%60?m%60+" د":""); }
   function dur(a,b){ if(!a||!b||b<a) return ""; var m=Math.round((b-a)/60000); if(m<60) return m+" د"; var h=Math.floor(m/60); return h+" س "+(m%60?m%60+" د":""); }
 
   function $(id){ return document.getElementById(id); }
@@ -242,15 +251,38 @@
       var nextIdx = last ? stageIndex(last.stage)+1 : 0;
       var next = nextIdx < STAGES.length ? STAGES[nextIdx] : null;
       var closed = o.status === "closed";
+      var now = Date.now();
+      var totalMs = st.length > 1 ? (Number(last.atMs)||now) - (Number(st[0].atMs)||now) : 0;
+      /* كل مرحلة: وقتها، اللي عملها، والوقت اللي قعدته قبل الانتقال اللي بعدها */
+      var rows = st.map(function(x, i){
+        var nxt = st[i+1];
+        var span = nxt ? (Number(nxt.atMs) - Number(x.atMs)) : (closed ? 0 : (now - Number(x.atMs)));
+        var isCurrent = i === st.length-1;
+        return '<div class="tl' + (isCurrent && !closed ? ' now' : '') + '">' +
+          '<span class="tl-dot"></span>' +
+          '<span class="tl-name">' + esc(stageLabel(x.stage)) + '</span>' +
+          '<span class="tl-meta">' + ts(x.atMs) + (x.by ? ' · ' + esc(x.by) : '') + '</span>' +
+          '<span class="tl-span">' + (nxt ? 'استغرقت ' : (closed ? 'انتهى' : 'شغّال من ')) + (span > 0 ? dur(Number(x.atMs), Number(x.atMs)+span) : '—') + '</span>' +
+        '</div>';
+      }).join("");
+      /* أطول مرحلة انتظار */
+      var longest = null;
+      st.forEach(function(x,i){
+        var nxt = st[i+1]; if (!nxt) return;
+        var span = Number(nxt.atMs) - Number(x.atMs);
+        if (!longest || span > longest.span) longest = { stage: x.stage, span: span };
+      });
       return '<div class="card">' +
         '<div class="row"><div><div class="name">' + esc(o.orderNo || "أمر شغل") + '</div>' +
         '<div class="phone">' + esc(o.customerName || "") + (o.phone ? ' · <a href="tel:'+esc(o.phone)+'" style="color:inherit">'+esc(o.phone)+'</a>' : '') + '</div></div>' +
         '<span class="chip ' + (closed ? "accepted" : "new") + '">' + (closed ? "مغلق" : "مفتوح") + '</span></div>' +
         '<div class="meta"><div>' + esc(o.vehicle || "—") + ' · ' + esc(o.branchName || "—") + '</div>' +
-        '<div>' + esc(o.typeLabel || "—") + '</div>' +
-        '<div>المرحلة الحالية: ' + esc(last ? stageLabel(last.stage) : "—") + (last ? ' · ' + ts(last.atMs) + ' · ' + esc(last.by||"") : '') + '</div>' +
-        (st.length > 1 ? '<div>الزمن حتى الآن: ' + dur(Number(st[0].atMs), Number(last.atMs)) + '</div>' : '') +
+        '<div>' + esc(o.typeLabel || "—") + (o.slot ? ' · استلام العربية ' + esc(o.slot) : '') + (o.km ? ' · ' + esc(o.km) + ' كم' : '') + '</div>' +
+        '<div>المرحلة الحالية: <b>' + esc(last ? stageLabel(last.stage) : "—") + '</b>' + (last ? ' · ' + esc(last.by||"") : '') + '</div>' +
+        '<div>الوقت من الاستلام لحد دلوقتي: <b>' + (totalMs ? dur(Number(st[0].atMs), Number(last.atMs)||now) : "—") + '</b>' +
+          (longest ? ' · أطول مرحلة: ' + esc(stageLabel(longest.stage)) + ' ' + spanText(longest.span) : '') + '</div>' +
         '</div>' +
+        '<div class="timeline">' + rows + '</div>' +
         ((o.consumables && o.consumables.length) ?
           '<div class="parts"><div class="parts-h">مستهلكات على أمر الشغل (' + o.consumables.length + ')</div>' +
           o.consumables.map(function(pp, i){ return '<div class="part"><span>' + esc(pp.name) + '</span><em>' + esc(pp.unit) + '</em>' +
