@@ -105,6 +105,13 @@
   function stageIndex(k){ for (var i=0;i<STAGES.length;i++) if (STAGES[i][0]===k) return i; return -1; }
   function stageLabel(k){ var i=stageIndex(k); return i<0?k:STAGES[i][1]; }
   function arr(list){ return { arrayValue: { values: list.map(function(o){ return { mapValue: { fields: o } }; }) } }; }
+  /* نفس تنسيق التاريخ في التطبيق: يوم/شهر/سنة بأرقام غربية */
+  function fmtDate(v){
+    if(!v) return "—";
+    var m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return m[3] + "/" + m[2] + "/" + m[1];
+    return String(v);
+  }
   function ts(v){ var n=Number(v)||0; var d=new Date(n); if(!n) return ""; var p=function(x){return String(x).padStart(2,"0");};
     return p(d.getDate())+"/"+p(d.getMonth()+1)+"/"+d.getFullYear()+" "+p(d.getHours())+":"+p(d.getMinutes()); }
   function dur(a,b){ if(!a||!b||b<a) return ""; var m=Math.round((b-a)/60000); if(m<60) return m+" د"; var h=Math.floor(m/60); return h+" س "+(m%60?m%60+" د":""); }
@@ -179,7 +186,7 @@
         '<div class="meta">' +
           '<div>' + esc(r.vehicle || "—") + (r.chassis ? ' · شاسيه ' + esc(r.chassis) : "") + '</div>' +
           '<div>' + esc(r.service || "—") + ' · فرع ' + esc(r.branch || "—") + '</div>' +
-          '<div>' + esc(r.date || "—") + (r.time ? ' · ' + esc(r.time) : "") + ' · ' + ago(r.createdAtMs) + '</div>' +
+          '<div>' + esc(fmtDate(r.date)) + (r.time ? ' · ' + esc(r.time) : "") + ' · ' + ago(r.createdAtMs) + '</div>' +
           (r.notes ? '<div>ملاحظات: ' + esc(r.notes) + '</div>' : "") +
         '</div>' +
         (r.consumables && r.consumables.length
