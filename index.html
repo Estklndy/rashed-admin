@@ -110,10 +110,14 @@
       .then(function(items){
         rows = (Array.isArray(items)?items:[]).filter(function(x){ return x.document; }).map(function(x){
           var d = x.document, f = d.fields || {};
-          return { id: d.name.split("/").pop(), name: val(f.name), phone: val(f.phone), vehicle: val(f.vehicle),
-                   chassis: val(f.chassis), branch: val(f.branch), service: val(f.service),
-                   date: val(f.date), time: val(f.time), notes: val(f.notes),
-                   status: val(f.status)||"new", createdAtMs: val(f.createdAtMs) };
+          // الحقول القديمة والجديدة: التطبيق الجديد يرسل brand/model/branchName/typeLabel/slot
+          var vehicle = val(f.vehicle) || [val(f.brand), val(f.model)].filter(Boolean).join(" ");
+          return { id: d.name.split("/").pop(), name: val(f.name), phone: val(f.phone), vehicle: vehicle,
+                   chassis: val(f.chassis) || val(f.vehiclePlate), branch: val(f.branch) || val(f.branchName),
+                   service: val(f.service) || val(f.typeLabel),
+                   date: val(f.date), time: val(f.time) || val(f.slot), notes: val(f.notes),
+                   status: val(f.status)||"new", createdAtMs: val(f.createdAtMs), code: val(f.code),
+                   uid: val(f.uid), vehicleId: val(f.vehicleId) };
         });
       });
   }
