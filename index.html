@@ -127,7 +127,7 @@
   var STAGES = [
     ["new","حجز جديد"],["confirmed","مؤكد"],["arrived","وصول"],["received","استلام السيارة"],
     ["inspection","فحص"],["estimate","مقايسة"],["customer_approval","موافقة العميل"],
-    ["assigned","تسليم للفني"],["in_progress","تنفيذ الخدمة"],["waiting_parts","انتظار قطع غيار"],
+    ["assigned","تسليم للفني"],["in_progress","تنفيذ الخدمة"],["work_done","انتهت عملية الصيانة"],["waiting_parts","انتظار قطع غيار"],
     ["quality_check","فحص الجودة"],["invoiced","الفاتورة والدفع"],["delivered","التسليم"],["follow_up","المتابعة"]
   ];
   function stageIndex(k){ for (var i=0;i<STAGES.length;i++) if (STAGES[i][0]===k) return i; return -1; }
@@ -219,7 +219,7 @@
           var d=x.document, f=d.fields||{}, st=(f.stages&&f.stages.arrayValue&&f.stages.arrayValue.values)||[];
           return { id: d.name.split("/").pop(), orderNo: val(f.orderNo), customerName: val(f.customerName),
             phone: val(f.phone), vehicle: val(f.vehicle), branchName: val(f.branchName), typeLabel: val(f.typeLabel),
-            status: val(f.status)||"open", closedAtMs: val(f.closedAtMs), createdAtMs: val(f.createdAtMs), waitingFor: val(f.waitingFor),
+            status: val(f.status)||"open", arrivedAtMs: Number(val(f.arrivedAtMs))||0, closedAtMs: val(f.closedAtMs), createdAtMs: val(f.createdAtMs), waitingFor: val(f.waitingFor),
             inspectionNotes: val(f.inspectionNotes),
             estimateAtMs: val(f.estimateAtMs), estimateBy: val(f.estimateBy),
             estimate: ((f.estimate&&f.estimate.arrayValue&&f.estimate.arrayValue.values)||[]).map(function(v){
@@ -256,6 +256,16 @@
               if (!a) return [];
               return a.map(function(x){ var g = (x && x.mapValue && x.mapValue.fields) || {}; return { name: val(g.name) }; });
             })(),
+            consumableDecisions: (function(){
+              var m = f.consumableDecisions && f.consumableDecisions.mapValue && f.consumableDecisions.mapValue.fields;
+              if (!m) return {};
+              var o = {};
+              Object.keys(m).forEach(function(k){
+                var g = m[k] && m[k].mapValue && m[k].mapValue.fields || {};
+                o[k] = { status: val(g.status), atMs: Number(val(g.atMs))||0 };
+              });
+              return o;
+            })(),
             lineDecisions: (function(){
               var m = f.lineDecisions && f.lineDecisions.mapValue && f.lineDecisions.mapValue.fields;
               if (!m) return {};
@@ -273,7 +283,7 @@
             })(),
             consumables: ((f.consumables&&f.consumables.arrayValue&&f.consumables.arrayValue.values)||[]).map(function(v){
               var g=(v.mapValue&&v.mapValue.fields)||{};
-              return { name: val(g.name), unit: val(g.unit)||"وحدة", price: val(g.price), raw: val(g.raw) };
+              return { name: val(g.name), unit: val(g.unit)||"وحدة", price: val(g.price), labour: val(g.labour), raw: val(g.raw) };
             }).filter(function(x){ return !!x.name; }),
             stages: st.map(function(v){ var g=(v.mapValue&&v.mapValue.fields)||{}; return { stage: val(g.stage), atMs: val(g.atMs), by: val(g.by) }; }) };
         });
@@ -709,6 +719,25 @@
       .catch(function(e){ alert(errText(e, "تعذر ضبط الفرع")); });
   }
 
+
+  /* وصول العربية: بيتسجل بوقته مرة واحدة، وبيتفتح بيه مرحلة «وصول» لو لسه مفتوحتش */
+  function logArrival(id){
+    var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
+    if (Number(o.arrivedAtMs) > 0 && !confirm("الوصول متسجل بالفعل: " + ts(o.arrivedAtMs) + ". تسجيله من تاني؟")) return;
+    var now = Date.now();
+    var st = (o.stages || []).slice().sort(function(a,b){ return (Number(a.atMs)||0)-(Number(b.atMs)||0); });
+    var hasArrived = st.some(function(x){ return x.stage === "arrived"; });
+    if (!hasArrived) st.push({ stage: "arrived", atMs: now });
+    var fields = { arrivedAtMs: { integerValue: String(now) }, stages: stagePayload(st) };
+    fetch(BASE + "/work_orders/" + encodeURIComponent(id) + "?key=" + CFG.apiKey + "&updateMask.fieldPaths=arrivedAtMs&updateMask.fieldPaths=stages", {
+      method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({ fields: fields })
+    }).then(function(r){ if(!r.ok) throw new Error("arrival " + r.status); return postAudit(id, hasArrived ? "arrival_time" : "arrived", now, staffEmail); })
+      .then(function(){ return loadWorkOrders(); })
+      .then(render)
+      .catch(function(e){ alert(errText(e, "تعذر تسجيل وصول العربية")); });
+  }
+
   function render(){
     var list = $("list");
     if (filter === "workorders"){ renderOrders(); return; }
@@ -806,6 +835,7 @@
         '<div class="row"><div><div class="name">' + (o.orderNo ? esc(o.orderNo) : '<span style="color:#b45309">بدون رقم أمر شغل</span>') + '</div>' +
         '<div class="phone">' + esc(o.customerName || "") + (o.phone ? ' · <a href="tel:'+esc(o.phone)+'" style="color:inherit">'+esc(o.phone)+'</a>' : '') + '</div></div>' +
         '<span class="chip ' + (closed ? "accepted" : "new") + '">' + (closed ? "مغلق" : "مفتوح") + '</span></div>' +
+        (Number(o.arrivedAtMs) > 0 ? '<div style="margin-top:6px;font-size:12px;color:#0f2a4a">العربية وصلت: ' + ts(o.arrivedAtMs) + '</div>' : '') +
         (!o.branchId ? '<div style="margin-top:6px"><span class="chip" style="background:#fffbeb;color:#92400e">بدون فرع — المهندس مش هيشوف الأمر</span></div>' : '') +
         (dropoffFlags(o) ? '<div style="margin-top:6px"><span class="chip declined">عميل طلب اتصال (' + dropoffFlags(o) + ')</span></div>' : '') +
         (o.assignment ? '<div style="margin-top:6px;font-size:12px;color:#475569">المهندس المكلف: ' + esc(o.assignment.engineerName || o.assignment.engineerEmail) + ' · ' + ts(o.assignment.assignedAtMs) + '</div>' : '') +
@@ -864,8 +894,13 @@
           '</div>' : '') +
         ((o.consumables && o.consumables.length) ?
           '<div class="parts"><div class="parts-h">مستهلكات على أمر الشغل (' + o.consumables.length + ')</div>' +
-          o.consumables.map(function(pp, i){ return '<div class="part"><span>' + esc(pp.name) + ((pp.raw && pp.raw !== pp.name) ? '<div style="font-size:11px;color:#64748b">في القايمة: ' + esc(pp.raw) + '</div>' : '') + '</span><em>' + esc(pp.unit) + '</em>' +
-            '<input class="price" data-price="' + i + '" inputmode="decimal" placeholder="السعر" value="' + esc(pp.price || "") + '"' + (closed ? ' disabled' : '') + '></div>'; }).join("") +
+          o.consumables.map(function(pp, i){
+            var d = (o.consumableDecisions || {})[String(i)] || (o.consumableDecisions || {})[i];
+            var dec = d ? (d.status === 'accepted' ? '<div style="font-size:11px;color:#166534">موافق ' + ts(d.atMs) + '</div>' : '<div style="font-size:11px;color:#9f1239">مرفوض ' + ts(d.atMs) + '</div>') : '<div style="font-size:11px;color:#92400e">مستني قرار العميل</div>';
+            return '<div class="part"><span>' + esc(pp.name) + ((pp.raw && pp.raw !== pp.name) ? '<div style="font-size:11px;color:#64748b">في القايمة: ' + esc(pp.raw) + '</div>' : '') + dec + '</span><em>' + esc(pp.unit) + '</em>' +
+            '<input class="price" data-price="' + i + '" inputmode="decimal" placeholder="سعر القطعة" value="' + esc(pp.price || "") + '"' + (closed ? ' disabled' : '') + '>' +
+            '<input class="price" data-labour="' + i + '" inputmode="decimal" placeholder="مصنعية المستهلكات" value="' + esc(pp.labour || "") + '"' + (closed ? ' disabled' : '') + '></div>';
+          }).join("") +
           (closed ? '' : '<button class="ok" data-act="saveprices" data-id="' + o.id + '" style="margin-top:8px">حفظ أسعار المستهلكات</button>') +
           '</div>' : '') +
         '<div class="actions">' +
@@ -873,6 +908,7 @@
           '<button class="alt" data-act="setno" data-id="' + o.id + '">' + (o.orderNo ? 'تغيير رقم أمر الشغل' : 'إدخال رقم أمر الشغل') + '</button>' +
           '<button class="alt" data-act="carhistory" data-id="' + o.id + '">سجل العربية</button>' +
           (!o.branchId ? '<button class="alt" data-act="setbranch" data-id="' + o.id + '">ضبط الفرع</button>' : '') +
+          (!closed ? '<button class="alt" data-act="arrival" data-id="' + o.id + '">' + (Number(o.arrivedAtMs) > 0 ? 'تعديل وقت الوصول' : 'تسجيل وصول العربية') + '</button>' : '') +
           '<button class="alt" data-act="assign" data-id="' + o.id + '">' + (o.assignment ? 'تغيير المهندس' : 'تكليف مهندس') + '</button>' +
           (!closed ? '<button class="alt" data-act="dropoff" data-id="' + o.id + '">ملاحظات الاستلام</button>' : '') +
           (!closed ? '<button class="alt" data-act="estimate" data-id="' + o.id + '">ملاحظات الفحص والمقايسة</button>' : '') +
@@ -1140,15 +1176,19 @@
   function savePrices(id, btn){
     var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
     var card = btn.closest(".card");
-    var inputs = card ? card.querySelectorAll("input[data-price]") : [];
+    var priceIn = card ? card.querySelectorAll("input[data-price]") : [];
+    var labIn = card ? card.querySelectorAll("input[data-labour]") : [];
     var list = (o.consumables || []).map(function(pp, i){
-      var inp = inputs[i];
-      var price = inp ? String(inp.value || "").trim() : "";
-      return { name: pp.name, unit: pp.unit, needsQuote: !price, price: price };
+      var pin = priceIn[i], lin = labIn[i];
+      var price = pin ? String(pin.value || "").trim() : "";
+      var labour = lin ? String(lin.value || "").trim() : "";
+      return { name: pp.name, unit: pp.unit, raw: pp.raw, needsQuote: !price, price: price, labour: labour };
     });
     var fields = { consumables: arr(list.map(function(pp){
       var f = { name: { stringValue: pp.name }, unit: { stringValue: pp.unit }, needsQuote: { booleanValue: pp.needsQuote } };
       if (pp.price) f.price = { stringValue: pp.price };
+      if (pp.labour) f.labour = { stringValue: pp.labour };
+      if (pp.raw) f.raw = { stringValue: pp.raw };
       return f;
     })) };
     var mask = "updateMask.fieldPaths=consumables";
@@ -1237,6 +1277,7 @@
     if (act === "editstaff"){ openStaffEditor(id); return; }
     if (act === "assign"){ openAssign(id); return; }
     if (act === "setbranch"){ setBranch(id); return; }
+    if (act === "arrival"){ logArrival(id); return; }
     if (act === "editpost"){ openPostEditor(id); return; }
     if (act === "togglepost"){
       var p = posts.filter(function(x){ return x.id === id; })[0];
