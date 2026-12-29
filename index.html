@@ -122,6 +122,30 @@
 <script>
 (function(){
   var CFG = { projectId:"rashed-group-c2519", apiKey:"AIzaSyCcrmvkudD5Jp6U3YPlwm-7t9BaXO8HqtY", databaseId:"(default)" };
+  var STAFF_EMAIL_DOMAIN = "staff.rashedgroup.app";
+  function staffEmailFromUsername(v) {
+    var raw = String(v || "").trim().toLowerCase();
+    if (!raw) return "";
+    if (raw.indexOf("@") >= 0) return raw;
+    return raw.replace(/\s+/g, "") + "@" + STAFF_EMAIL_DOMAIN;
+  }
+  function createAuthAccount(email, password) {
+    return fetch("https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=" + CFG.apiKey, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: email, password: password, returnSecureToken: true })
+    }).then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ return { ok: r.ok, j: j }; }); })
+      .then(function(res){
+        if (res.ok) return { created: true };
+        var code = ((res.j.error || {}).message) || "signup";
+        if (code.indexOf("EMAIL_EXISTS") >= 0) {
+          return fetch("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + CFG.apiKey, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: email, password: password, returnSecureToken: true })
+          }).then(function(c){ return c.ok ? { created: false, exists: true } : { created: false, exists: true, mismatch: true }; });
+        }
+        throw new Error(code);
+      });
+  }
   var BASE = "https://firestore.googleapis.com/v1/projects/" + CFG.projectId + "/databases/" + encodeURIComponent(CFG.databaseId) + "/documents";
   var AUTH = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + CFG.apiKey;
   var token = null, rows = [], filter = "new", orders = [], staffEmail = "";
@@ -616,7 +640,7 @@
     list.innerHTML = '<div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn" id="newStaff" style="width:auto;padding:8px 16px">+ حساب مهندس</button></div>' +
       (staff.length ? staff.map(function(m){
         return '<div class="card"><div class="row"><div><div class="name">' + esc(m.name || m.email || m.id) + '</div>' +
-          '<div class="phone">' + esc(m.email || m.id) + '</div></div>' +
+          '<div class="phone" dir="ltr">' + esc(String(m.email || m.id).replace("@" + STAFF_EMAIL_DOMAIN, "")) + '</div></div>' +
           '<span class="chip ' + (m.role === 'engineer' ? 'new' : 'accepted') + '">' + esc(m.role === 'engineer' ? 'مهندس' : 'إدارة') + '</span></div>' +
           '<div class="meta"><div>' + esc(m.branchName || 'كل الفروع') + '</div></div>' +
           '<div class="row" style="gap:8px"><button class="btn" data-act="editstaff" data-id="' + esc(m.id) + '" style="width:auto;padding:6px 14px;font-size:12.5px">تعديل</button>' +
@@ -642,23 +666,28 @@
       '<div class="ohead"><b>' + (id ? 'تعديل حساب' : 'حساب مهندس جديد') + '</b><button type="button" class="x" data-close="1">✕</button></div>' +
       '<div class="obody">' +
         '<label class="olabel">الاسم</label><input id="sName" value="' + esc(m.name || "") + '" placeholder="مثال: كريم">' +
-        '<label class="olabel">إيميل جوجل بتاعه</label><input id="sEmail" dir="ltr" value="' + esc(m.email || (id && id.indexOf("@") > 0 ? id : "")) + '" placeholder="engineer@gmail.com">' +
+        '<label class="olabel">اسم المستخدم (أو بريد كامل)</label><input id="sEmail" dir="ltr" value="' + esc(String(m.email || (id && id.indexOf("@") > 0 ? id : "")).replace("@" + STAFF_EMAIL_DOMAIN, "")) + '" placeholder="ahmed">' +
+        '<p class="parts-note">لو من غير @، الحساب بيبقى الاسم@' + STAFF_EMAIL_DOMAIN + ' والمهندس بيدخل بالاسم زي ما هو.</p>' +
+        '<label class="olabel">كلمة السر (بتديها له بنفسك)</label><input id="sPass" dir="ltr" type="text" placeholder="6 حروف على الأقل">' +
         '<label class="olabel">الدور</label><select id="sRole"><option value="engineer"' + (m.role === "engineer" ? " selected" : "") + '>مهندس (فرع واحد)</option>' +
         '<option value="admin"' + (m.role === "admin" ? " selected" : "") + '>إدارة (كل الفروع)</option></select>' +
         '<label class="olabel">الفرع (للمهندس)</label><select id="sBranch"><option value="">— كل الفروع —</option>' +
         BRANCHES_LIST.map(function(b){ return '<option value="' + b.id + '"' + (m.branchId === b.id ? " selected" : "") + '>' + esc(b.name) + '</option>'; }).join("") + '</select>' +
-        '<p class="parts-note">المهندس بيدخل بإيميله، وبيشوف حجوزات وأوامر فرعه بس. ده متطبّق في قواعد Firestore، مش في الشاشة.</p>' +
+        '<p class="parts-note">المهندس بيدخل باسم المستخدم وكلمة السر اللي بتكتبهم هنا، وبيشوف حجوزات وأوامر فرعه بس. ده متطبّق في قواعد Firestore، مش في الشاشة.</p>' +
       '</div>' +
       '<div class="ofoot"><button type="button" class="ok" id="saveStaff">حفظ</button></div>' +
     '</div>';
     document.body.appendChild(ov);
     ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
     ov.querySelector("#saveStaff").addEventListener("click", function(){
-      var email = String(ov.querySelector("#sEmail").value || "").trim().toLowerCase();
+      var email = staffEmailFromUsername(ov.querySelector("#sEmail").value);
+      var typed = String(ov.querySelector("#sEmail").value || "").trim();
+      var pass = String(ov.querySelector("#sPass").value || "");
       var name = String(ov.querySelector("#sName").value || "").trim();
       var role = ov.querySelector("#sRole").value;
       var bid = ov.querySelector("#sBranch").value;
-      if (!email || email.indexOf("@") < 0) { alert("اكتب إيميل جوجل صحيح."); return; }
+      if (!email || email.indexOf("@") < 0) { alert("اكتب اسم مستخدم صحيح."); return; }
+      if (pass.length < 6) { alert("كلمة السر لازم 6 حروف على الأقل."); return; }
       if (role === "engineer" && !bid) { alert("المهندس لازم يكون له فرع واحد."); return; }
       var bname = (BRANCHES_LIST.filter(function(b){ return b.id === bid; })[0] || {}).name || "";
       var fields = {
@@ -666,12 +695,17 @@
         branchId: { stringValue: bid }, branchName: { stringValue: bname }, active: { booleanValue: true }
       };
       var mask = ["name","email","role","branchId","branchName","active"].map(function(k){ return "updateMask.fieldPaths=" + k; }).join("&");
-      fetch(BASE + "/staff/" + encodeURIComponent(email) + "?key=" + CFG.apiKey + "&" + mask, {
-        method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-        body: JSON.stringify({ fields: fields })
-      }).then(function(r){ if(!r.ok) throw new Error("staff " + r.status); ov.remove(); return loadStaff(); })
-        .then(renderTeam)
-        .catch(function(e){ alert(errText(e, "تعذر حفظ حساب الفريق")); });
+      createAuthAccount(email, pass).then(function(made){
+        if (made.mismatch) throw new Error("exists");
+        return fetch(BASE + "/staff/" + encodeURIComponent(email) + "?key=" + CFG.apiKey + "&" + mask, {
+          method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+          body: JSON.stringify({ fields: fields })
+        }).then(function(r){ if(!r.ok) throw new Error("staff " + r.status); ov.remove(); return loadStaff(); })
+          .then(renderTeam);
+      }).catch(function(e){
+        if (String(e.message) === "exists") { alert("الحساب " + email + " موجود بكلمة سر تانية. اختار اسم مستخدم جديد."); return; }
+        alert(errText(e, "تعذر حفظ حساب الفريق"));
+      });
     });
   }
   /* تكليف مهندس: بيتكتب في مستند خاص تحت أمر الشغل، والعميل مابيقدرش يقراه */
