@@ -235,6 +235,21 @@
               });
               return o;
             })(),
+            dropoffItems: (function(){
+              var a = f.dropoffItems && f.dropoffItems.arrayValue && f.dropoffItems.arrayValue.values;
+              if (!a) return [];
+              return a.map(function(x){ var g = (x && x.mapValue && x.mapValue.fields) || {}; return { name: val(g.name) }; });
+            })(),
+            dropoffDecisions: (function(){
+              var m = f.dropoffDecisions && f.dropoffDecisions.mapValue && f.dropoffDecisions.mapValue.fields;
+              if (!m) return {};
+              var o = {};
+              Object.keys(m).forEach(function(k){
+                var g = m[k] && m[k].mapValue && m[k].mapValue.fields || {};
+                o[k] = { status: val(g.status), atMs: Number(val(g.atMs))||0 };
+              });
+              return o;
+            })(),
             inspectionItems: (function(){
               var a = f.inspectionItems && f.inspectionItems.arrayValue && f.inspectionItems.arrayValue.values;
               if (!a) return [];
@@ -493,6 +508,63 @@
     ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
   }
 
+
+  /* ملاحظات الاستلام: المهندس بيكتبها وقت تسليم العربية، والعميل يأكد أو يطلب اتصال.
+     دي غير ملاحظات الفحص تماماً. */
+  function dropoffFlags(o){
+    var d = o.dropoffDecisions || {}, n = 0;
+    Object.keys(d).forEach(function(k){ if ((d[k]||{}).status === "call") n++; });
+    return n;
+  }
+  function openDropoffEditor(id){
+    var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
+    var notes = (o.dropoffItems && o.dropoffItems.length) ? o.dropoffItems.slice() : [{ name: "" }];
+    var ov = document.createElement("div");
+    ov.className = "ov";
+    var rowsHtml = function(){
+      return notes.map(function(n, i){
+        return '<div class="erow nrow"><input data-di="' + i + '" data-df="name" placeholder="مثال: خدش في الباب الأمامي" value="' + esc(n.name || "") + '">' +
+               '<button type="button" class="rm" data-drm="' + i + '">×</button></div>';
+      }).join("");
+    };
+    ov.innerHTML = '<div class="ocard">' +
+      '<div class="ohead"><b>ملاحظات استلام السيارة</b><button type="button" class="x" data-close="1">✕</button></div>' +
+      '<div class="obody">' +
+        '<p class="parts-note">دي الملاحظات اللي العميل بيأكدها أو يطلب اتصال عليها وقت الاستلام، قبل الفحص والمقاييسة.</p>' +
+        '<div id="dropRows">' + rowsHtml() + '</div>' +
+        '<button type="button" class="ok" id="addDrop">+ ملاحظة</button>' +
+      '</div>' +
+      '<div class="ofoot"><button type="button" class="ok" id="saveDrop">حفظ وإرسال للعميل</button></div>' +
+    '</div>';
+    document.body.appendChild(ov);
+    var sync = function(){
+      notes = Array.prototype.map.call(ov.querySelectorAll("#dropRows .nrow"), function(row){
+        var n = row.querySelector('[data-df="name"]');
+        return { name: n ? n.value : "" };
+      });
+    };
+    var bind = function(){
+      ov.querySelectorAll("[data-drm]").forEach(function(b){
+        b.addEventListener("click", function(){ sync(); notes.splice(Number(b.getAttribute("data-drm")), 1); if(!notes.length) notes.push({name:""}); ov.querySelector("#dropRows").innerHTML = rowsHtml(); bind(); });
+      });
+    };
+    bind();
+    ov.querySelector("#addDrop").addEventListener("click", function(){ sync(); notes.push({ name: "" }); ov.querySelector("#dropRows").innerHTML = rowsHtml(); bind(); });
+    ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
+    ov.querySelector("#saveDrop").addEventListener("click", function(){
+      sync();
+      var clean = notes.map(function(n){ return String(n.name || "").trim(); }).filter(Boolean);
+      var fields = { dropoffItems: arr(clean.map(function(nm){ return { name: { stringValue: nm } }; })) };
+      fetch(BASE + "/work_orders/" + encodeURIComponent(id) + "?key=" + CFG.apiKey + "&updateMask.fieldPaths=dropoffItems", {
+        method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify({ fields: fields })
+      }).then(function(r){ if(!r.ok) throw new Error("save " + r.status); return postAudit(id, "dropoff_notes", Date.now(), staffEmail); })
+        .then(function(){ ov.remove(); return loadWorkOrders(); })
+        .then(render)
+        .catch(function(e){ alert(errText(e, "تعذر حفظ ملاحظات الاستلام")); });
+    });
+  }
+
   function render(){
     var list = $("list");
     if (filter === "workorders"){ renderOrders(); return; }
@@ -587,6 +659,7 @@
         '<div class="row"><div><div class="name">' + (o.orderNo ? esc(o.orderNo) : '<span style="color:#b45309">بدون رقم أمر شغل</span>') + '</div>' +
         '<div class="phone">' + esc(o.customerName || "") + (o.phone ? ' · <a href="tel:'+esc(o.phone)+'" style="color:inherit">'+esc(o.phone)+'</a>' : '') + '</div></div>' +
         '<span class="chip ' + (closed ? "accepted" : "new") + '">' + (closed ? "مغلق" : "مفتوح") + '</span></div>' +
+        (dropoffFlags(o) ? '<div style="margin-top:6px"><span class="chip declined">عميل طلب اتصال (' + dropoffFlags(o) + ')</span></div>' : '') +
         '<div class="meta"><div>' + esc(o.vehicle || "—") + ' · ' + esc(o.branchName || "—") + '</div>' +
         '<div>' + esc(o.typeLabel || "—") + (o.slot ? ' · استلام العربية ' + esc(o.slot) : '') + (o.km ? ' · ' + esc(o.km) + ' كم' : '') + '</div>' +
         '<div>المرحلة الحالية: <b>' + esc(last ? stageLabel(last.stage) : "—") + '</b>' + (last ? ' · ' + esc(last.by||"") : '') + '</div>' +
@@ -596,6 +669,12 @@
           ((o.waitingFor || st.some(function(x){ return x.stage === "waiting_parts"; })) ? ' (الانتظار مش محسوب)' : '') + '</div>' +
         '</div>' +
         '<div class="timeline">' + rows + '</div>' +
+        ((o.dropoffItems && o.dropoffItems.length) ? '<div style="margin-top:8px"><b style="font-size:12.5px">ملاحظات الاستلام</b>' +
+          o.dropoffItems.map(function(it, i){
+            var d = (o.dropoffDecisions || {})[String(i)] || (o.dropoffDecisions || {})[i];
+            var st = d ? (d.status === 'confirmed' ? '<span style="color:#166534">موافقة ' + ts(d.atMs) + '</span>' : '<span style="color:#9f1239">طلب اتصال ' + ts(d.atMs) + '</span>') : '<span style="color:#92400e">مستني تأكيد العميل</span>';
+            return '<div class="part"><span>' + esc(it.name) + ' — ' + st + '</span><em>' + (d && d.status === 'call' ? 'اتصل بالعميل' : '') + '</em></div>';
+          }).join("") + '</div>' : '') +
         ((o.inspectionItems && o.inspectionItems.length) ? '<div style="margin-top:8px"><b style="font-size:12.5px">ملاحظات الفحص — قرار العميل</b>' +
           o.inspectionItems.map(function(it, i){
             var d = (o.noteDecisions || {})[String(i)] || (o.noteDecisions || {})[i];
@@ -644,6 +723,7 @@
           (!closed && next ? '<button class="ok" data-act="advance" data-id="' + o.id + '" data-stage="' + next[0] + '">' + esc(next[1]) + '</button>' : '') +
           '<button class="alt" data-act="setno" data-id="' + o.id + '">' + (o.orderNo ? 'تغيير رقم أمر الشغل' : 'إدخال رقم أمر الشغل') + '</button>' +
           '<button class="alt" data-act="carhistory" data-id="' + o.id + '">سجل العربية</button>' +
+          (!closed ? '<button class="alt" data-act="dropoff" data-id="' + o.id + '">ملاحظات الاستلام</button>' : '') +
           (!closed ? '<button class="alt" data-act="estimate" data-id="' + o.id + '">ملاحظات الفحص والمقايسة</button>' : '') +
           (!closed ? '<button class="alt" data-act="close" data-id="' + o.id + '">إغلاق واعتماد</button>' : '') +
         '</div></div>';
@@ -995,6 +1075,7 @@
     var b = e.target.closest("button[data-act]"); if(!b) return;
     var id = b.getAttribute("data-id"), act = b.getAttribute("data-act");
     if (act === "carhistory"){ openCarHistory(id); return; }
+    if (act === "dropoff"){ openDropoffEditor(id); return; }
     if (act === "editpost"){ openPostEditor(id); return; }
     if (act === "togglepost"){
       var p = posts.filter(function(x){ return x.id === id; })[0];
