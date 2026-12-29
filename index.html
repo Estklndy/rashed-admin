@@ -491,20 +491,12 @@
           if (!file || !newId) return null;
           return new Promise(function(res){
             compressImage(file, function(dataUrl){
-              if (String(dataUrl).length > 700000) { alert("الصورة كبيرة. اختار صورة أصغر."); res(null); return; }
-              var imgId = "post_" + newId;
-              var imgFields = {
-                uid: { stringValue: "staff" }, slot: { stringValue: "post" },
-                data: { stringValue: dataUrl }, bytes: { integerValue: String(dataUrl.length) },
-                updatedAtMs: { integerValue: String(Date.now()) }
-              };
-              fetch(BASE + "/images/" + imgId + "?key=" + CFG.apiKey + "&" + ["uid","slot","data","bytes","updatedAtMs"].map(function(k){ return "updateMask.fieldPaths=" + k; }).join("&"), {
+              if (String(dataUrl).length > 620000) { alert("الصورة كبيرة بعد الضغط. اختار صورة أصغر."); res(null); return; }
+              fetch(BASE + "/posts/" + encodeURIComponent(newId) + "?key=" + CFG.apiKey + "&updateMask.fieldPaths=imageData", {
                 method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-                body: JSON.stringify({ fields: imgFields })
-              }).then(function(r){ if(!r.ok) throw new Error("image " + r.status); return fetch(BASE + "/posts/" + encodeURIComponent(newId) + "?key=" + CFG.apiKey + "&updateMask.fieldPaths=imageRef", {
-                method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-                body: JSON.stringify({ fields: { imageRef: { stringValue: imgId } } })
-              }); }).then(function(){ res(true); }).catch(function(e){ alert(errText(e, "المنشور اتحفظ بس الصورة مش اتحفظت")); res(null); });
+                body: JSON.stringify({ fields: { imageData: { stringValue: dataUrl } } })
+              }).then(function(r){ if(!r.ok) throw new Error("image " + r.status); res(true); })
+                .catch(function(e){ alert(errText(e, "المنشور اتحفظ بس الصورة مش اتحفظت")); res(null); });
             });
           });
         })
