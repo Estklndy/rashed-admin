@@ -205,6 +205,31 @@
               var g=(v.mapValue&&v.mapValue.fields)||{};
               return { name: val(g.name), price: val(g.price), validUntil: val(g.validUntil) };
             }).filter(function(x){ return !!x.name; }),
+            noteDecisions: (function(){
+              var m = f.noteDecisions && f.noteDecisions.mapValue && f.noteDecisions.mapValue.fields;
+              if (!m) return {};
+              var o = {};
+              Object.keys(m).forEach(function(k){
+                var g = m[k] && m[k].mapValue && m[k].mapValue.fields || {};
+                o[k] = { status: val(g.status), atMs: Number(val(g.atMs))||0 };
+              });
+              return o;
+            })(),
+            inspectionItems: (function(){
+              var a = f.inspectionItems && f.inspectionItems.arrayValue && f.inspectionItems.arrayValue.values;
+              if (!a) return [];
+              return a.map(function(x){ var g = (x && x.mapValue && x.mapValue.fields) || {}; return { name: val(g.name) }; });
+            })(),
+            lineDecisions: (function(){
+              var m = f.lineDecisions && f.lineDecisions.mapValue && f.lineDecisions.mapValue.fields;
+              if (!m) return {};
+              var o = {};
+              Object.keys(m).forEach(function(k){
+                var g = m[k] && m[k].mapValue && m[k].mapValue.fields || {};
+                o[k] = { status: val(g.status), atMs: Number(val(g.atMs))||0 };
+              });
+              return o;
+            })(),
             customerDecision: (function(){
               var m = f.customerDecision && f.customerDecision.mapValue && f.customerDecision.mapValue.fields;
               if (!m) return null;
@@ -322,10 +347,24 @@
           ((o.waitingFor || st.some(function(x){ return x.stage === "waiting_parts"; })) ? ' (الانتظار مش محسوب)' : '') + '</div>' +
         '</div>' +
         '<div class="timeline">' + rows + '</div>' +
-        (o.inspectionNotes ? '<div class="notes"><b>ملاحظات الفحص:</b> ' + esc(o.inspectionNotes) + '</div>' : '') +
+        ((o.inspectionItems && o.inspectionItems.length) ? '<div style="margin-top:8px"><b style="font-size:12.5px">ملاحظات الفحص — قرار العميل</b>' +
+          o.inspectionItems.map(function(it, i){
+            var d = (o.noteDecisions || {})[String(i)] || (o.noteDecisions || {})[i];
+            var st = d ? (d.status === 'accepted' ? '<span style="color:#166534">موافق ' + ts(d.atMs) + '</span>' : '<span style="color:#9f1239">مرفوض ' + ts(d.atMs) + '</span>') : '<span style="color:#92400e">مستني قرار العميل</span>';
+            return '<div class="part"><span>' + esc(it.name) + ' — ' + st + '</span><em>' + (d && d.status === 'rejected' ? 'مرفوض' : '') + '</em></div>';
+          }).join("") + '</div>' : '') +
+        (o.inspectionNotes ? '<div class="notes"><b>ملاحظة عامة (بدون موافقة/رفض):</b> ' + esc(o.inspectionNotes) + '</div>' : '') +
         ((o.estimate && o.estimate.length) ? '<div class="est"><div class="parts-h">المقايسة (' + o.estimate.length + ' بند)</div>' +
-          o.estimate.map(function(e){ return '<div class="part"><span>' + esc(e.name) + (e.validUntil ? ' <small style="color:#64748b">· ساري لحد ' + esc(fmtDate(e.validUntil)) + '</small>' : '') + '</span><em>' + (Number(e.price)>0 ? Number(e.price).toLocaleString("en-US") + ' ج' : '—') + '</em></div>'; }).join("") +
-          '<div class="part total"><span>الإجمالي</span><em>' + Number(o.estimate.reduce(function(a,b){ return a + (Number(b.price)||0); },0)).toLocaleString("en-US") + ' ج</em></div>' +
+          o.estimate.map(function(e, i){
+            var d = (o.lineDecisions || {})[String(i)] || (o.lineDecisions || {})[i];
+            var state = d ? (d.status === 'accepted' ? '<span style="color:#166534">موافق ' + ts(d.atMs) + '</span>' : '<span style="color:#9f1239">مرفوض ' + ts(d.atMs) + '</span>') : '<span style="color:#92400e">مستني قرار العميل</span>';
+            return '<div class="part"><span>' + esc(e.name) + (e.validUntil ? ' <small style="color:#64748b">· ساري لحد ' + esc(fmtDate(e.validUntil)) + '</small>' : '') + ' — ' + state + '</span><em>' + (Number(e.price)>0 ? Number(e.price).toLocaleString("en-US") + ' ج' : '—') + '</em></div>';
+          }).join("") +
+          '<div class="part total"><span>إجمالي البنود اللي وافق عليها العميل</span><em>' + Number(o.estimate.reduce(function(a,b,i){
+             var d = (o.lineDecisions || {})[String(i)] || (o.lineDecisions || {})[i];
+             return a + (d && d.status === 'accepted' ? (Number(b.price)||0) : 0);
+           },0)).toLocaleString("en-US") + ' ج</em></div>' +
+          '<div class="part"><span>إجمالي كل البنود</span><em>' + Number(o.estimate.reduce(function(a,b){ return a + (Number(b.price)||0); },0)).toLocaleString("en-US") + ' ج</em></div>' +
           (o.customerDecision
             ? (o.customerDecision.status === "approved"
                 ? '<div class="grace ok">العميل وافق ' + ts(o.customerDecision.atMs) + '</div>'
@@ -432,6 +471,31 @@
     var ov = document.createElement("div");
     ov.className = "ov";
     var lines = (o.estimate && o.estimate.length) ? o.estimate.slice() : [{ name: "", price: "" }];
+    var notes = (o.inspectionItems && o.inspectionItems.length) ? o.inspectionItems.slice() : [{ name: "" }];
+    var noteRowsHtml = function(){
+      return notes.map(function(n, i){
+        return '<div class="erow nrow"><input data-ni="' + i + '" data-nf="name" placeholder="مثال: محتاج تغيير تيل فرامل أمامي" value="' + esc(n.name||"") + '">' +
+               '<button type="button" class="rm" data-nrm="' + i + '">×</button></div>';
+      }).join("");
+    };
+    var syncNotes = function(){
+      notes = Array.prototype.map.call(ov.querySelectorAll("#noteRows .nrow"), function(row){
+        var n = row.querySelector('[data-nf="name"]');
+        return { name: n ? n.value : "" };
+      });
+    };
+    var bindNotes = function(){
+      ov.querySelectorAll("[data-nf]").forEach(function(inp){
+        inp.addEventListener("input", function(){ var i = Number(inp.getAttribute("data-ni")); notes[i].name = inp.value; });
+      });
+      ov.querySelectorAll("[data-nrm]").forEach(function(b){
+        b.addEventListener("click", function(){
+          syncNotes(); notes.splice(Number(b.getAttribute("data-nrm")), 1);
+          if (!notes.length) notes.push({ name: "" });
+          ov.querySelector("#noteRows").innerHTML = noteRowsHtml(); bindNotes();
+        });
+      });
+    };
     var rowsHtml = function(){
       return lines.map(function(l, i){
         return '<div class="erow"><input data-i="' + i + '" data-f="name" placeholder="البند (مثال: زيت محرك)" value="' + esc(l.name||"") + '">' +
@@ -443,8 +507,11 @@
     ov.innerHTML = '<div class="ocard">' +
       '<div class="ohead"><b>ملاحظات الفحص والمقايسة</b><button type="button" class="x" data-close="1">✕</button></div>' +
       '<div class="obody">' +
-        '<label class="olabel">ملاحظات الفحص (يشوفها العميل)</label>' +
-        '<textarea id="estNotes" rows="3" placeholder="مثال: تيل فرامل أمامي محتاج تغيير"></textarea>' +
+        '<label class="olabel">ملاحظات الفحص — كل ملاحظة قرار لوحدها للعميل</label>' +
+        '<div id="noteRows">' + noteRowsHtml() + '</div>' +
+        '<button type="button" class="ok" id="addNote">+ ملاحظة</button>' +
+        '<label class="olabel">ملاحظة عامة للعميل (معلومات بس، مفيش موافقة أو رفض)</label>' +
+        '<textarea id="estNotes" rows="2" placeholder="مثال: العربية هتتسلم آخر اليوم"></textarea>' +
         '<label class="olabel">بنود المقايسة</label>' +
         '<div id="estRows">' + rowsHtml() + '</div>' +
         '<button type="button" class="ok" id="addLine">+ بند</button>' +
@@ -452,6 +519,7 @@
       '</div>' +
       '<div class="ofoot"><button type="button" class="ok" id="saveEst">حفظ وإرسال للعميل</button></div>' +
     '</div>';
+    ov.querySelector("#estNotes").value = o.inspectionNotes || "";
     document.body.appendChild(ov);
     var bindRows = function(){
       ov.querySelectorAll("[data-f]").forEach(function(inp){
@@ -472,15 +540,16 @@
     var syncFromDom = function(){
       var rows = ov.querySelectorAll("#estRows .erow");
       lines = Array.prototype.map.call(rows, function(row){
-        var n = row.querySelector('[data-f="name"]'), pr = row.querySelector('[data-f="price"]');
-        return { name: n ? n.value : "", price: pr ? pr.value : "" };
+        var n = row.querySelector('[data-f="name"]'), pr = row.querySelector('[data-f="price"]'), vu = row.querySelector('[data-f="validUntil"]');
+        return { name: n ? n.value : "", price: pr ? pr.value : "", validUntil: vu ? vu.value : "" };
       });
     };
-    bindRows();
+    bindRows(); bindNotes();
+    ov.querySelector("#addNote").addEventListener("click", function(){ syncNotes(); notes.push({ name: "" }); ov.querySelector("#noteRows").innerHTML = noteRowsHtml(); bindNotes(); });
     ov.querySelector("#addLine").addEventListener("click", function(){ syncFromDom(); lines.push({ name: "", price: "" }); ov.querySelector("#estRows").innerHTML = rowsHtml(); bindRows(); });
     ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
     ov.querySelector("#saveEst").addEventListener("click", function(){
-      var notes = ov.querySelector("#estNotes").value.trim();
+      var notesGeneral = ov.querySelector("#estNotes").value.trim();
       var clean = [];
       ov.querySelectorAll("#estRows .erow").forEach(function(row){
         var n = row.querySelector('[data-f="name"]');
@@ -490,8 +559,11 @@
         var vu = row.querySelector('[data-f="validUntil"]');
         clean.push({ name: name, price: pr ? String(pr.value || "").trim() : "", validUntil: vu ? String(vu.value || "").trim() : "" });
       });
+      syncNotes();
+      var cleanNotes = notes.map(function(n){ return String(n.name || "").trim(); }).filter(Boolean);
       var fields = {
-        inspectionNotes: { stringValue: notes },
+        inspectionItems: arr(cleanNotes.map(function(nm){ return { name: { stringValue: nm } }; })),
+        inspectionNotes: { stringValue: notesGeneral },
         estimateAtMs: { integerValue: String(Date.now()) },
         estimateBy: { stringValue: staffEmail || "" },
         estimate: arr(clean.map(function(l){
@@ -501,7 +573,7 @@
           return f;
         }))
       };
-      var mask = ["inspectionNotes","estimateAtMs","estimateBy","estimate"].map(function(k){ return "updateMask.fieldPaths=" + k; }).join("&");
+      var mask = ["inspectionNotes","inspectionItems","estimateAtMs","estimateBy","estimate"].map(function(k){ return "updateMask.fieldPaths=" + k; }).join("&");
       fetch(BASE + "/work_orders/" + id + "?" + mask, { method:"PATCH",
         headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
         body: JSON.stringify({ fields: fields }) })
