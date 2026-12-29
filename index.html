@@ -70,7 +70,7 @@
     .obody{padding:12px 16px;overflow-y:auto}
     .olabel{display:block;font-size:12.5px;color:#475569;margin:10px 0 6px}
     .obody textarea,.erow input{width:100%;border:1.5px solid #e2e8f0;border-radius:10px;padding:9px 10px;font-size:13.5px;font-family:inherit}
-    .erow{display:grid;grid-template-columns:1fr 84px 34px;gap:6px;margin-bottom:6px}
+    .erow{display:grid;grid-template-columns:1fr 74px 128px 32px;gap:5px;margin-bottom:6px}
     .erow .rm{border:0;background:#fff1f2;color:#9f1239;border-radius:8px;font-size:15px}
     .ofoot{padding:12px 16px;border-top:1px solid #eef2f7}
     .ofoot .ok{width:100%}
@@ -203,7 +203,7 @@
             estimateAtMs: val(f.estimateAtMs), estimateBy: val(f.estimateBy),
             estimate: ((f.estimate&&f.estimate.arrayValue&&f.estimate.arrayValue.values)||[]).map(function(v){
               var g=(v.mapValue&&v.mapValue.fields)||{};
-              return { name: val(g.name), price: val(g.price) };
+              return { name: val(g.name), price: val(g.price), validUntil: val(g.validUntil) };
             }).filter(function(x){ return !!x.name; }),
             customerDecision: (function(){
               var m = f.customerDecision && f.customerDecision.mapValue && f.customerDecision.mapValue.fields;
@@ -310,7 +310,7 @@
         if (!longest || span > longest.span) longest = { stage: x.stage, span: span };
       });
       return '<div class="card">' +
-        '<div class="row"><div><div class="name">' + esc(o.orderNo || "أمر شغل") + '</div>' +
+        '<div class="row"><div><div class="name">' + (o.orderNo ? esc(o.orderNo) : '<span style="color:#b45309">بدون رقم أمر شغل</span>') + '</div>' +
         '<div class="phone">' + esc(o.customerName || "") + (o.phone ? ' · <a href="tel:'+esc(o.phone)+'" style="color:inherit">'+esc(o.phone)+'</a>' : '') + '</div></div>' +
         '<span class="chip ' + (closed ? "accepted" : "new") + '">' + (closed ? "مغلق" : "مفتوح") + '</span></div>' +
         '<div class="meta"><div>' + esc(o.vehicle || "—") + ' · ' + esc(o.branchName || "—") + '</div>' +
@@ -324,7 +324,7 @@
         '<div class="timeline">' + rows + '</div>' +
         (o.inspectionNotes ? '<div class="notes"><b>ملاحظات الفحص:</b> ' + esc(o.inspectionNotes) + '</div>' : '') +
         ((o.estimate && o.estimate.length) ? '<div class="est"><div class="parts-h">المقايسة (' + o.estimate.length + ' بند)</div>' +
-          o.estimate.map(function(e){ return '<div class="part"><span>' + esc(e.name) + '</span><em>' + (Number(e.price)>0 ? Number(e.price).toLocaleString("en-US") + ' ج' : '—') + '</em></div>'; }).join("") +
+          o.estimate.map(function(e){ return '<div class="part"><span>' + esc(e.name) + (e.validUntil ? ' <small style="color:#64748b">· ساري لحد ' + esc(fmtDate(e.validUntil)) + '</small>' : '') + '</span><em>' + (Number(e.price)>0 ? Number(e.price).toLocaleString("en-US") + ' ج' : '—') + '</em></div>'; }).join("") +
           '<div class="part total"><span>الإجمالي</span><em>' + Number(o.estimate.reduce(function(a,b){ return a + (Number(b.price)||0); },0)).toLocaleString("en-US") + ' ج</em></div>' +
           (o.customerDecision
             ? (o.customerDecision.status === "approved"
@@ -340,19 +340,56 @@
           '</div>' : '') +
         '<div class="actions">' +
           (!closed && next ? '<button class="ok" data-act="advance" data-id="' + o.id + '" data-stage="' + next[0] + '">' + esc(next[1]) + '</button>' : '') +
+          '<button class="alt" data-act="setno" data-id="' + o.id + '">' + (o.orderNo ? 'تغيير رقم أمر الشغل' : 'إدخال رقم أمر الشغل') + '</button>' +
           (!closed ? '<button class="alt" data-act="estimate" data-id="' + o.id + '">ملاحظات الفحص والمقايسة</button>' : '') +
           (!closed ? '<button class="alt" data-act="close" data-id="' + o.id + '">إغلاق واعتماد</button>' : '') +
         '</div></div>';
     }).join("");
   }
 
+  /* رسالة واضحة بدل «تعذر» المبهمة */
+  function errText(e, what){
+    var m = String((e && e.message) || e || "");
+    if (/403|PERMISSION_DENIED|insufficient permissions/i.test(m)) {
+      return "السيرفر رفض الحفظ: قواعد Firestore لسه مش متنشرة. افتح Firebase Console - Firestore - Rules واضغط Publish، وبعدها جرّب تاني. (التفاصيل: " + m + ")";
+    }
+    if (/401|unauthorized/i.test(m)) return "الجلسة انتهت. اعمل خروج وادخل تاني. (" + m + ")";
+    if (/network|Failed to fetch/i.test(m)) return "مفيش اتصال بالسيرفر. اتأكد من النت وجرّب تاني. (" + m + ")";
+    return what + " - " + m;
+  }
+
+  function orderNoTaken(no, exceptId){
+    var t = String(no || "").trim().toLowerCase();
+    if (!t) return false;
+    return orders.some(function(o){ return o.id !== exceptId && String(o.orderNo || "").trim().toLowerCase() === t; });
+  }
+
+  function setOrderNo(id){
+    var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
+    var v = prompt("رقم أمر الشغل من المركز:", o.orderNo || "");
+    if (v === null) return;
+    v = String(v || "").trim();
+    if (v && orderNoTaken(v, id)) { alert("الرقم «" + v + "» مستخدم في أمر تاني."); return; }
+    var fields = { orderNo: { stringValue: v } };
+    return fetch(BASE + "/work_orders/" + id + "?updateMask.fieldPaths=orderNo", { method:"PATCH",
+      headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
+      body: JSON.stringify({ fields: fields }) })
+      .then(function(r){ if(!r.ok) throw new Error("orderNo "+r.status); return loadWorkOrders(); })
+      .then(render)
+      .catch(function(e){ alert(errText(e, "تعذر حفظ رقم أمر الشغل")); });
+  }
+
   function createOrder(bookingId){
     var r = rows.filter(function(x){ return x.id === bookingId; })[0];
     if (!r) return;
     var now = Date.now();
-    var no = "WO-" + new Date().getFullYear() + "-" + String(orders.length + 1).padStart(4, "0");
+    var typed = prompt("رقم أمر الشغل من المركز (سيبه فاضي لو هتكتبه بعدين):", "");
+    if (typed === null) return;
+    typed = String(typed || "").trim();
+    var no = typed;
+    if (typed && orderNoTaken(typed)) { alert("رقم أمر الشغل «" + typed + "» مستخدم بالفعل في أمر تاني. اختار رقم مختلف."); return; }
     var fields = {
-      orderNo: { stringValue: no },
+      orderNo: { stringValue: no || "" },
       bookingId: { stringValue: r.id },
       customerUid: { stringValue: r.uid || "" },
       customerName: { stringValue: r.name || "" },
@@ -387,7 +424,7 @@
       .then(function(res){ if(!res.ok) throw new Error("create "+res.status); return res.json(); })
       .then(function(){ filter = "workorders"; Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function(x){ x.setAttribute("aria-pressed", String(x.getAttribute("data-filter")==="workorders")); }); return loadWorkOrders(); })
       .then(render)
-      .catch(function(e){ alert("تعذر إنشاء أمر الشغل: " + e.message); });
+      .catch(function(e){ alert(errText(e, "تعذر إنشاء أمر الشغل")); });
   }
 
   function openEstimateEditor(id){
@@ -399,6 +436,7 @@
       return lines.map(function(l, i){
         return '<div class="erow"><input data-i="' + i + '" data-f="name" placeholder="البند (مثال: زيت محرك)" value="' + esc(l.name||"") + '">' +
                '<input data-i="' + i + '" data-f="price" inputmode="decimal" placeholder="السعر" value="' + esc(l.price||"") + '">' +
+               '<input data-i="' + i + '" data-f="validUntil" type="date" title="السعر ساري لحد" value="' + esc(l.validUntil||"") + '">' +
                '<button type="button" class="rm" data-rm="' + i + '">×</button></div>';
       }).join("");
     };
@@ -449,7 +487,8 @@
         var pr = row.querySelector('[data-f="price"]');
         var name = n ? String(n.value || "").trim() : "";
         if (!name) return;
-        clean.push({ name: name, price: pr ? String(pr.value || "").trim() : "" });
+        var vu = row.querySelector('[data-f="validUntil"]');
+        clean.push({ name: name, price: pr ? String(pr.value || "").trim() : "", validUntil: vu ? String(vu.value || "").trim() : "" });
       });
       var fields = {
         inspectionNotes: { stringValue: notes },
@@ -458,6 +497,7 @@
         estimate: arr(clean.map(function(l){
           var f = { name: { stringValue: l.name } };
           if (l.price) f.price = { integerValue: String(parseInt(l.price, 10) || 0) };
+          if (l.validUntil) f.validUntil = { stringValue: l.validUntil };
           return f;
         }))
       };
@@ -467,7 +507,7 @@
         body: JSON.stringify({ fields: fields }) })
         .then(function(r){ if(!r.ok) throw new Error("save "+r.status); ov.remove(); return loadWorkOrders(); })
         .then(render)
-        .catch(function(e){ alert("تعذر حفظ المقايسة: " + e.message); });
+        .catch(function(e){ alert(errText(e, "تعذر حفظ المقايسة")); });
     });
   }
 
@@ -489,7 +529,7 @@
       body: JSON.stringify({ fields: fields }) })
       .then(function(r){ if(!r.ok) throw new Error("update "+r.status); return loadWorkOrders(); })
       .then(render)
-      .catch(function(e){ alert("تعذر تحديث المرحلة: " + e.message); });
+      .catch(function(e){ alert(errText(e, "تعذر تحديث المرحلة")); });
   }
 
   function closeOrder(id){
@@ -512,7 +552,7 @@
       body: JSON.stringify({ fields: fields }) })
       .then(function(r){ if(!r.ok) throw new Error("close "+r.status); return loadWorkOrders(); })
       .then(render)
-      .catch(function(e){ alert("تعذر إغلاق الأمر: " + e.message); });
+      .catch(function(e){ alert(errText(e, "تعذر إغلاق الأمر")); });
   }
 
   function savePrices(id, btn){
@@ -535,7 +575,7 @@
       body: JSON.stringify({ fields: fields }) })
       .then(function(r){ if(!r.ok) throw new Error("save "+r.status); return loadWorkOrders(); })
       .then(render)
-      .catch(function(e){ alert("تعذر حفظ الأسعار: " + e.message); });
+      .catch(function(e){ alert(errText(e, "تعذر حفظ الأسعار")); });
   }
 
   function markNoShow(id){
@@ -562,7 +602,7 @@
       })
       .then(function(){ return loadBookings(); })
       .then(render)
-      .catch(function(err){ alert("تعذر الحفظ: " + err.message); });
+      .catch(function(err){ alert(errText(err, "تعذر الحفظ")); });
   }
 
   function decide(id, status, proposedDate, proposedTime, note){
@@ -586,7 +626,7 @@
       })
       .then(function(){ return loadBookings(); })
       .then(render)
-      .catch(function(err){ alert("تعذر الحفظ: " + err.message); });
+      .catch(function(err){ alert(errText(err, "تعذر الحفظ")); });
   }
 
   $("loginForm").addEventListener("submit", function(e){
@@ -612,6 +652,7 @@
     if (act === "create_order"){ createOrder(id); return; }
     if (act === "advance"){ advanceOrder(id, b.getAttribute("data-stage")); return; }
     if (act === "close"){ closeOrder(id); return; }
+    if (act === "setno"){ setOrderNo(id); return; }
     if (act === "estimate"){ openEstimateEditor(id); return; }
     if (act === "saveprices"){ savePrices(id, b); return; }
     if (act === "delete"){
