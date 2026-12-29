@@ -1528,8 +1528,8 @@
   $("loginForm").addEventListener("submit", function(e){
     e.preventDefault();
     var btn = $("loginBtn"); btn.disabled = true; $("loginErr").style.display = "none";
-    signIn($("email").value.trim(), $("password").value)
-      .then(function(res){ token = res.idToken; staffEmail = res.email || $("email").value.trim(); sessionStorage.setItem("rg_admin_token", token); sessionStorage.setItem("rg_admin_email", staffEmail); showBoard(); })
+    signIn(staffEmailFromUsername($("email").value), $("password").value)
+      .then(function(res){ token = res.idToken; staffEmail = res.email || staffEmailFromUsername($("email").value); sessionStorage.setItem("rg_admin_token", token); sessionStorage.setItem("rg_admin_email", staffEmail); showBoard(); })
       .catch(function(err){ $("loginErr").textContent = "الدخول فشل: " + err.message; $("loginErr").style.display = "block"; })
       .then(function(){ btn.disabled = false; });
   });
