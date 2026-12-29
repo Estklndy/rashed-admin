@@ -765,9 +765,20 @@
       (services.length ? services.map(function(x){
         return '<div class="card"><div class="row"><div><div class="name">' + esc(x.name||"") + '</div>' +
           '<div class="phone">' + esc(x.category||"") + (x.preventive ? ' · صيانة وقائية' : '') + '</div></div>' +
-          '<span class="chip accepted">' + (Number(x.labourPrice)>0 ? Number(x.labourPrice).toLocaleString("en-US") + ' ج' : 'السعر من الفرع') + '</span></div></div>';
+          '<span class="chip accepted">' + (Number(x.labourPrice)>0 ? Number(x.labourPrice).toLocaleString("en-US") + ' ج' : 'السعر من الفرع') + '</span></div>' +
+          '<div class="row" style="justify-content:flex-end;margin-top:6px"><button class="x" data-delsvc="' + esc(x.id) + '" style="width:auto;padding:6px 14px">حذف الخدمة</button></div></div>';
       }).join("") : '<div class="empty">مفيش خدمات مضافة من اللوحة. خدمات المركز المدمجة شغالة زي ما هي.</div>');
     var nb = $("newSvc"); if (nb) nb.addEventListener("click", openServiceEditor);
+    document.querySelectorAll("[data-delsvc]").forEach(function(btn){
+      btn.addEventListener("click", function(){
+        var id = btn.getAttribute("data-delsvc");
+        if (!confirm("تحذف الخدمة دي من التطبيق؟")) return;
+        fetch(BASE + "/services/" + encodeURIComponent(id) + "?key=" + CFG.apiKey, { method:"DELETE", headers:{ Authorization:"Bearer "+token } })
+          .then(function(r){ if(!r.ok) throw new Error("del " + r.status); return loadServices(); })
+          .then(renderServices)
+          .catch(function(e){ alert(errText(e, "تعذر حذف الخدمة")); });
+      });
+    });
   }
   function openServiceEditor(){
     var ov = document.createElement("div");
@@ -882,11 +893,22 @@
           '<div class="part"><span>مصنعية (قطع من المركز)</span><input class="price" data-pi="' + idx + '" data-f="lp" value="' + esc(r.lp||"") + '"></div>' +
           '<div class="part"><span>مصنعية (قطع من العميل)</span><input class="price" data-pi="' + idx + '" data-f="lc" value="' + esc(r.lc||"") + '"></div>' +
           '<div class="part"><span>مصنعية الصيانة الوقائية</span><input class="price" data-pi="' + idx + '" data-f="pl" value="' + esc(r.pl||"") + '"></div>' +
-          '<button class="ok" data-saverow="' + idx + '" style="margin-top:8px">حفظ أسعار الصف</button></div>';
+          '<div class="row" style="gap:8px;margin-top:8px"><button class="ok" data-saverow="' + idx + '">حفظ أسعار الصف</button><button class="x" data-delrow="' + idx + '" style="width:auto;padding:6px 14px">حذف الصف</button></div></div>';
       }).join("") : (q ? '<div class="empty">مفيش صفوف مطابقة.</div>' : ''));
     var nm = $("newModelBtn"); if (nm) nm.addEventListener("click", openModelEditor);
     var inp = $("priceSearch");
     if (inp) inp.addEventListener("input", function(){ window.__priceQuery = inp.value; renderPrices(); });
+    document.querySelectorAll("[data-delrow]").forEach(function(btn){
+      btn.addEventListener("click", function(){
+        var r = rows[Number(btn.getAttribute("data-delrow"))];
+        if (!r) return;
+        if (!confirm("تحذف الصف ده من جدول الصيانة؟")) return;
+        var key = scheduleKey(r.b, r.m, r.k);
+        fetch(BASE + "/schedule_overrides/" + encodeURIComponent(key) + "?key=" + CFG.apiKey, { method:"DELETE", headers:{ Authorization:"Bearer "+token } })
+          .then(function(res){ if(!res.ok) throw new Error("delrow " + res.status); alert("اتحذف. التطبيق هيرجع للجدول المدمج."); })
+          .catch(function(e){ alert(errText(e, "تعذر حذف الصف")); });
+      });
+    });
     document.querySelectorAll("[data-saverow]").forEach(function(btn){
       btn.addEventListener("click", function(){
         var r = rows[Number(btn.getAttribute("data-saverow"))];
