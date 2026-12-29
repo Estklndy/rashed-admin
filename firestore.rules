@@ -1,0 +1,205 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Staff = a signed-in user with a document in /staff. A staff document can be
+    // keyed by uid (created from the console) or by the lower-cased email (created
+    // from the panel for an engineer who has not signed in yet).
+    function hasStaffUid() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/staff/$(request.auth.uid));
+    }
+    function hasStaffEmail() {
+      return request.auth != null
+        && request.auth.token.email != null
+        && exists(/databases/$(database)/documents/staff/$(request.auth.token.email.lower()));
+    }
+    function isStaff() { return hasStaffUid() || hasStaffEmail(); }
+
+    function staffDoc() {
+      return hasStaffUid()
+        ? get(/databases/$(database)/documents/staff/$(request.auth.uid)).data
+        : get(/databases/$(database)/documents/staff/$(request.auth.token.email.lower())).data;
+    }
+    // A staff document with no role yet counts as admin, so the panel that already
+    // works for Sam keeps working after this rule set is published.
+    function isAdmin() {
+      return isStaff() && (!('role' in staffDoc()) || staffDoc().role == 'admin');
+    }
+    function isEngineer() {
+      return isStaff() && ('role' in staffDoc()) && staffDoc().role == 'engineer';
+    }
+    // An engineer only touches documents of his own branch. Anyone else: all branches.
+    function branchOk(data) {
+      return !isEngineer() || data.branchId == staffDoc().branchId;
+    }
+
+    // A decision is final once it is written. Any decision map may only gain keys:
+    // an existing key can never be removed or changed, so nobody can flip a decision.
+    // Re-sending the identical map changes nothing and is allowed.
+    function decisionMapAppendOnly(field) {
+      let before = resource.data.keys().hasAll([field]) ? resource.data[field] : {};
+      let after = request.resource.data.keys().hasAll([field]) ? request.resource.data[field] : {};
+      let d = after.diff(before);
+      return d.removedKeys().size() == 0 && d.changedKeys().size() == 0;
+    }
+    function decisionsFinal() {
+      return decisionMapAppendOnly('customerDecision')
+          && decisionMapAppendOnly('lineDecisions')
+          && decisionMapAppendOnly('noteDecisions')
+          && decisionMapAppendOnly('dropoffDecisions')
+          && decisionMapAppendOnly('consumableDecisions');
+    }
+
+    // Bookings arrive from the customer app, unauthenticated: create only, with the
+    // minimum fields. Nobody anonymous can read, list, change or delete them.
+    match /bookings/{bookingId} {
+      allow create: if request.resource.data.keys().hasAll(['name', 'phone', 'createdAtMs'])
+                    && request.resource.data.name is string
+                    && request.resource.data.phone is string
+                    && request.resource.data.name.size() < 120
+                    && request.resource.data.phone.size() < 30;
+      // Staff see their own branch (an engineer: only his branch); a customer sees his own bookings.
+      allow read: if (isStaff() && branchOk(resource.data))
+                  || (request.auth != null && resource.data.uid == request.auth.uid);
+      allow update, delete: if isStaff() && branchOk(resource.data);
+    }
+
+    // Work orders are created and closed by staff. A customer may read the orders
+    // that carry his own uid, at any status, so he can answer the estimate.
+    match /work_orders/{orderId} {
+      allow read: if (isStaff() && branchOk(resource.data))
+                  || (request.auth != null
+                      && resource.data.customerUid == request.auth.uid);
+      allow create, delete: if isStaff()
+                    && (!isEngineer() || request.resource.data.branchId == staffDoc().branchId);
+      // A signed-in customer may write one thing only: his decision on the estimate.
+      allow update: if (isStaff() && branchOk(resource.data))
+                    || (request.auth != null
+                        && resource.data.customerUid == request.auth.uid
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['customerDecision','lineDecisions','noteDecisions','dropoffDecisions','consumableDecisions'])
+                        && decisionsFinal());
+      // Staff-only: who stamped each stage, and the engineer assignment.
+      // Nothing here is readable by a customer, whatever his app asks for.
+      match /audit/{docId} { allow read, write: if isStaff(); }
+      match /private/{docId} { allow read, write: if isStaff(); }
+
+      // محادثة أمر الشغل: صاحب الأمر (العميل) والفريق بس. مفيش اسم مهندس في الرسائل،
+      // فحتى لو قرأها العميل بيفضل يعرف إنها من فريق المركز مش من شخص.
+      match /messages/{msgId} {
+        function orderCustomer() {
+          return get(/databases/$(database)/documents/work_orders/$(orderId)).data.customerUid;
+        }
+        function party() {
+          return isStaff() || (request.auth != null && orderCustomer() == request.auth.uid);
+        }
+        allow read: if party();
+        allow create: if party()
+                      && request.resource.data.keys().hasOnly(['from','text','atMs'])
+                      && (request.resource.data.from == 'staff' || request.resource.data.from == 'customer')
+                      && request.resource.data.text is string
+                      && request.resource.data.text.size() > 0
+                      && request.resource.data.text.size() <= 1500;
+        allow update, delete: if false;
+      }
+
+
+    }
+
+
+    // Posts: the shop's offers and services. Only staff publish; every customer reads.
+    // Likes are one document per customer, so the count cannot be written by a client.
+    match /posts/{postId} {
+      allow read: if true;
+      allow create, update, delete: if isStaff() && !isEngineer();
+      match /likes/{uid} {
+        allow read: if true;
+        allow create, delete: if request.auth != null && request.auth.uid == uid;
+        allow update: if false;
+      }
+    }
+
+    // Who published a post: staff-only, so the public post carries no staff email.
+    match /post_audit/{postId} {
+      allow read, write: if isStaff();
+    }
+
+    // Each customer's vehicles, keyed by document id and owned through the uid field.
+    match /vehicles/{vehicleId} {
+      allow create: if request.auth != null
+                    && request.resource.data.uid == request.auth.uid;
+      allow read, update, delete: if request.auth != null
+                    && resource.data.uid == request.auth.uid;
+    }
+
+    // One profile document per signed-in customer, keyed by uid.
+    match /users/{uid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // The customer app reads its own answer here. Only a state and an optional
+    // proposed time, no personal data, and the id is a random booking id.
+    match /booking_status/{bookingId} {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+
+
+    // One image per document, keyed by owner + slot, so a profile photo and a car
+    // photo never share the 1 MiB document limit. Owner reads and writes its own.
+    match /images/{imageId} {
+      allow read: if isStaff()
+                  || (request.auth != null && resource.data.uid == request.auth.uid);
+      allow create, update: if (request.auth != null
+                  && request.resource.data.uid == request.auth.uid
+                  && request.resource.data.data.size() < 700000)
+                  || (isStaff() && request.resource.data.data.size() < 700000);
+      allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
+    }
+
+    match /staff/{uid} {
+      // A staff member may read his own record (keyed by uid, or by his lower-cased
+      // email) so the app can tell an engineer from a customer after sign-in.
+      allow read: if isStaff() && (request.auth.uid == uid
+                  || uid == request.auth.token.email.lower()
+                  || isAdmin());
+      allow create, update, delete: if isAdmin();
+    }
+
+
+    // أسعار جدول الصيانة المعدّلة من الإدارة. المفتاح: ماركة|موديل|كم.
+    // القراءة عامة لأن تطبيق العميل بيقرأ الأسعار الجديدة، والكتابة للإدارة فقط.
+    // أمر الشغل القديم محتفظ بنسخة أسعاره وقت الإنشاء، فالتعديل مش بيرجع عليه.
+    match /schedule_overrides/{docId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // الخدمات المضافة من الإدارة: قراءة عامة للتطبيق، وكتابة للإدارة فقط.
+    match /services/{serviceId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+
+    // إشعارات مراحل أمر الشغل: الفريق بيكتب، والعميل بيقرا اللي باسمه بس.
+    // دي الإشعارات اللي بتوصل جوه التطبيق؛ دفع الإشعار على الموبايل محتاج FCM.
+    match /stage_events/{eventId} {
+      allow read: if request.auth != null && resource.data.customerUid == request.auth.uid;
+      allow create: if isStaff()
+                    && request.resource.data.keys().hasOnly(['customerUid','orderId','orderNo','stage','label','atMs']);
+      allow update, delete: if false;
+    }
+
+    // توكن الإشعارات: كل مستخدم بيكتب توكنه هو بس (uid في المستند = صاحب الجلسة).
+    // المُرسِل (workflow بمفتاح الخدمة) بيقراها من غير قواعد.
+    match /fcm_tokens/{token} {
+      allow read: if isStaff();
+      allow create, update: if request.auth != null && request.resource.data.uid == request.auth.uid;
+      allow delete: if isStaff() || (request.auth != null && resource.data.uid == request.auth.uid);
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
