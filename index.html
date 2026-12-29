@@ -111,11 +111,14 @@
       <button data-filter="workorders" aria-pressed="false">أوامر الشغل</button>
       <button data-filter="posts" aria-pressed="false">المنشورات</button>
       <button data-filter="team" aria-pressed="false">الفريق</button>
+      <button data-filter="services" aria-pressed="false">الخدمات</button>
+      <button data-filter="prices" aria-pressed="false">أسعار الجدول</button>
     </div>
     <div id="list"></div>
   </div>
 </main>
 
+<script src="schedule-data.js"></script>
 <script>
 (function(){
   var CFG = { projectId:"rashed-group-c2519", apiKey:"AIzaSyCcrmvkudD5Jp6U3YPlwm-7t9BaXO8HqtY", databaseId:"(default)" };
@@ -738,6 +741,182 @@
       .catch(function(e){ alert(errText(e, "تعذر تسجيل وصول العربية")); });
   }
 
+
+  /* ---------------- الخدمات وأسعار جدول الصيانة ----------------
+     الخدمات بتتخزن في services، وتعديلات الأسعار في schedule_overrides
+     بنفس المفتاح اللي التطبيق بيقرأ بيه (ماركة|موديل|كم). */
+  var CATALOGUE = (typeof MAINTENANCE_CATALOGUE !== "undefined") ? MAINTENANCE_CATALOGUE : [];
+  var services = [];
+  function scheduleKey(brand, model, km) { return [String(brand||""), String(model||""), String(km||"")].join("|"); }
+
+  function loadServices(){
+    return fetch(BASE + "/services?key=" + CFG.apiKey + "&pageSize=200", { headers: { Authorization: "Bearer " + token } })
+      .then(function(r){ if(!r.ok) throw new Error("services " + r.status); return r.json(); })
+      .then(function(j){
+        services = ((j.documents)||[]).map(function(d){
+          var f=d.fields||{};
+          return { id: d.name.split("/").pop(), name: val(f.name), category: val(f.category), labourPrice: val(f.labourPrice), preventive: f.preventive ? f.preventive.booleanValue : false, active: f.active ? f.active.booleanValue !== false : true };
+        });
+        return services;
+      });
+  }
+  function renderServices(){
+    $("list").innerHTML = '<div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn" id="newSvc" style="width:auto;padding:8px 16px">+ خدمة جديدة</button></div>' +
+      (services.length ? services.map(function(x){
+        return '<div class="card"><div class="row"><div><div class="name">' + esc(x.name||"") + '</div>' +
+          '<div class="phone">' + esc(x.category||"") + (x.preventive ? ' · صيانة وقائية' : '') + '</div></div>' +
+          '<span class="chip accepted">' + (Number(x.labourPrice)>0 ? Number(x.labourPrice).toLocaleString("en-US") + ' ج' : 'السعر من الفرع') + '</span></div></div>';
+      }).join("") : '<div class="empty">مفيش خدمات مضافة من اللوحة. خدمات المركز المدمجة شغالة زي ما هي.</div>');
+    var nb = $("newSvc"); if (nb) nb.addEventListener("click", openServiceEditor);
+  }
+  function openServiceEditor(){
+    var ov = document.createElement("div");
+    ov.className = "ov";
+    ov.innerHTML = '<div class="ocard"><div class="ohead"><b>خدمة جديدة</b><button type="button" class="x" data-close="1">✕</button></div>' +
+      '<div class="obody">' +
+        '<label class="olabel">اسم الخدمة</label><input id="svcName" placeholder="مثال: غسيل موتور">' +
+        '<label class="olabel">التصنيف</label><input id="svcCat" placeholder="مثال: صيانة دورية">' +
+        '<label class="olabel">مصنعية الخدمة (جنيه)</label><input id="svcPrice" inputmode="decimal" placeholder="اتركها فاضية لو السعر من الفرع">' +
+        '<label class="olabel"><input type="checkbox" id="svcPrev"> تعتبر صيانة وقائية</label>' +
+      '</div>' +
+      '<div class="ofoot"><button type="button" class="ok" id="saveSvc">حفظ</button></div></div>';
+    document.body.appendChild(ov);
+    ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
+    ov.querySelector("#saveSvc").addEventListener("click", function(){
+      var name = String(ov.querySelector("#svcName").value||"").trim();
+      var cat = String(ov.querySelector("#svcCat").value||"").trim();
+      var price = String(ov.querySelector("#svcPrice").value||"").replace(/[^0-9]/g,"");
+      if (!name) { alert("اسم الخدمة مطلوب."); return; }
+      var fields = {
+        name: { stringValue: name }, category: { stringValue: cat },
+        preventive: { booleanValue: ov.querySelector("#svcPrev").checked },
+        active: { booleanValue: true },
+        createdAtMs: { integerValue: String(Date.now()) },
+        createdBy: { stringValue: staffEmail || "" }
+      };
+      if (price) fields.labourPrice = { integerValue: price };
+      fetch(BASE + "/services?key=" + CFG.apiKey, { method:"POST", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token }, body: JSON.stringify({ fields: fields }) })
+        .then(function(r){ if(!r.ok) throw new Error("service " + r.status); ov.remove(); return loadServices(); })
+        .then(renderServices)
+        .catch(function(e){ alert(errText(e, "تعذر حفظ الخدمة")); });
+    });
+  }
+
+  function openModelEditor(){
+    var ov = document.createElement("div");
+    ov.className = "ov";
+    ov.innerHTML = '<div class="ocard"><div class="ohead"><b>موديل جديد في جدول الصيانة</b><button type="button" class="x" data-close="1">✕</button></div>' +
+      '<div class="obody">' +
+        '<label class="olabel">الماركة (اختار من الموجودة عشان الموديل يظهر تحت نفس الماركة في التطبيق)</label>' +
+        '<input id="mdBrand" list="mdBrands" placeholder="مثال: كيا Kia">' +
+        '<datalist id="mdBrands">' + Array.from(new Set(CATALOGUE.map(function(r){return r.b;}))).map(function(b){return '<option value="' + esc(b) + '">';}).join("") + '</datalist>' +
+        '<label class="olabel">الموديل</label><input id="mdModel" placeholder="مثال: Cerato 2020-2024 سيراتو الجديد">' +
+        '<label class="olabel">الكيلومترات</label><input id="mdKm" inputmode="numeric" placeholder="10000">' +
+        '<label class="olabel">البنود وأسعارها</label><div id="mdItems"></div>' +
+        '<button type="button" class="ok" id="mdAddItem" style="width:auto;padding:6px 14px;margin-top:6px">+ بند</button>' +
+        '<label class="olabel">مصنعية (قطع من المركز)</label><input id="mdLp" inputmode="numeric">' +
+        '<label class="olabel">مصنعية (قطع من العميل)</label><input id="mdLc" inputmode="numeric">' +
+        '<label class="olabel">مصنعية الصيانة الوقائية</label><input id="mdPl" inputmode="numeric">' +
+      '</div>' +
+      '<div class="ofoot"><button type="button" class="ok" id="mdSave">حفظ الموديل</button></div></div>';
+    document.body.appendChild(ov);
+    function addItemRow(n, p){
+      var d = document.createElement("div");
+      d.className = "part md-row";
+      d.innerHTML = '<input class="md-n" placeholder="اسم البند" value="' + esc(n||"") + '" style="flex:2">' +
+                    '<input class="md-p" inputmode="numeric" placeholder="السعر" value="' + esc(p===undefined?"":p) + '" style="flex:1">' +
+                    '<button type="button" class="x md-del">✕</button>';
+      d.querySelector(".md-del").addEventListener("click", function(){ d.remove(); });
+      ov.querySelector("#mdItems").appendChild(d);
+    }
+    addItemRow("مواد التنظيف", 205); addItemRow("زيت محرك", ""); addItemRow("فلتر زيت", "");
+    ov.querySelector("#mdAddItem").addEventListener("click", function(){ addItemRow("", ""); });
+    ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
+    ov.querySelector("#mdSave").addEventListener("click", function(){
+      var brand = String(ov.querySelector("#mdBrand").value||"").trim();
+      var model = String(ov.querySelector("#mdModel").value||"").trim();
+      var km = String(ov.querySelector("#mdKm").value||"").replace(/[^0-9]/g,"");
+      if (!brand || !model || !km) { alert("الماركة والموديل والكيلومترات مطلوبة."); return; }
+      var items = [];
+      ov.querySelectorAll(".md-row").forEach(function(d){
+        var n = String(d.querySelector(".md-n").value||"").trim();
+        var p = String(d.querySelector(".md-p").value||"").replace(/[^0-9]/g,"");
+        if (n) items.push({ n: n, p: Number(p) || 0 });
+      });
+      if (!items.length) { alert("ضيف بند واحد على الأقل."); return; }
+      var key = scheduleKey(brand, model, km);
+      var fields = {
+        brand: { stringValue: brand }, model: { stringValue: model }, km: { integerValue: km },
+        items: arr(items.map(function(x){ return { n: { stringValue: x.n }, p: { integerValue: String(x.p) } }; })),
+        lp: { integerValue: String(Number(ov.querySelector("#mdLp").value) || 0) },
+        lc: { integerValue: String(Number(ov.querySelector("#mdLc").value) || 0) },
+        pl: { integerValue: String(Number(ov.querySelector("#mdPl").value) || 0) },
+        updatedAtMs: { integerValue: String(Date.now()) },
+        updatedBy: { stringValue: staffEmail || "" }
+      };
+      fetch(BASE + "/schedule_overrides/" + encodeURIComponent(key) + "?key=" + CFG.apiKey, {
+        method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify({ fields: fields })
+      }).then(function(r){ if(!r.ok) throw new Error("model " + r.status); ov.remove(); alert("تم حفظ الموديل. التطبيق هياخده في أول تحديث."); window.__priceQuery = model; renderPrices(); })
+        .catch(function(e){ alert(errText(e, "تعذر حفظ الموديل")); });
+    });
+  }
+
+  function renderPrices(){
+    var q = (window.__priceQuery || "").trim();
+    var rows = CATALOGUE.filter(function(r){
+      if (!q) return false;
+      var hay = (r.b + " " + r.m + " " + r.k).toLowerCase();
+      return hay.indexOf(q.toLowerCase()) >= 0;
+    }).slice(0, 40);
+    $("list").innerHTML = '<div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn" id="newModelBtn" style="width:auto;padding:8px 16px">+ موديل جديد</button></div>' +
+      '<div class="card"><div class="field"><label>دوّر بالموديل أو الماركة أو الكيلومترات</label>' +
+      '<input id="priceSearch" value="' + esc(q) + '" placeholder="مثال: سيراتو 130000"></div>' +
+      '<p class="hint" style="margin:6px 0 0">' + (CATALOGUE.length ? ('الجدول فيه ' + CATALOGUE.length + ' صف.') : 'الجدول مش محمّل في اللوحة.') + '</p></div>' +
+      (rows.length ? rows.map(function(r, idx){
+        var key = scheduleKey(r.b, r.m, r.k);
+        return '<div class="card"><div class="name">' + esc(r.b) + ' · ' + esc(r.m) + ' · ' + Number(r.k).toLocaleString("en-US") + ' كم</div>' +
+          (r.i||[]).map(function(it, i){
+            return '<div class="part"><span>' + esc(it.n) + '</span><input class="price" data-pi="' + idx + '" data-i="' + i + '" inputmode="decimal" value="' + esc(it.p||"") + '"></div>';
+          }).join("") +
+          '<div class="part"><span>مصنعية (قطع من المركز)</span><input class="price" data-pi="' + idx + '" data-f="lp" value="' + esc(r.lp||"") + '"></div>' +
+          '<div class="part"><span>مصنعية (قطع من العميل)</span><input class="price" data-pi="' + idx + '" data-f="lc" value="' + esc(r.lc||"") + '"></div>' +
+          '<div class="part"><span>مصنعية الصيانة الوقائية</span><input class="price" data-pi="' + idx + '" data-f="pl" value="' + esc(r.pl||"") + '"></div>' +
+          '<button class="ok" data-saverow="' + idx + '" style="margin-top:8px">حفظ أسعار الصف</button></div>';
+      }).join("") : (q ? '<div class="empty">مفيش صفوف مطابقة.</div>' : ''));
+    var nm = $("newModelBtn"); if (nm) nm.addEventListener("click", openModelEditor);
+    var inp = $("priceSearch");
+    if (inp) inp.addEventListener("input", function(){ window.__priceQuery = inp.value; renderPrices(); });
+    document.querySelectorAll("[data-saverow]").forEach(function(btn){
+      btn.addEventListener("click", function(){
+        var r = rows[Number(btn.getAttribute("data-saverow"))];
+        if (!r) return;
+        var card = btn.closest(".card");
+        var items = (r.i||[]).map(function(it, i){
+          var el = card.querySelector('input[data-i="' + i + '"]');
+          return { n: it.n, p: Number(el ? el.value : it.p) || 0 };
+        });
+        var lp = card.querySelector('input[data-f="lp"]'), lc = card.querySelector('input[data-f="lc"]'), pl = card.querySelector('input[data-f="pl"]');
+        var key = scheduleKey(r.b, r.m, r.k);
+        var fields = {
+          brand: { stringValue: r.b }, model: { stringValue: r.m }, km: { integerValue: String(r.k) },
+          items: arr(items.map(function(x){ return { n: { stringValue: x.n }, p: { integerValue: String(x.p) } }; })),
+          lp: { integerValue: String(Number(lp ? lp.value : r.lp) || 0) },
+          lc: { integerValue: String(Number(lc ? lc.value : r.lc) || 0) },
+          pl: { integerValue: String(Number(pl ? pl.value : r.pl) || 0) },
+          updatedAtMs: { integerValue: String(Date.now()) },
+          updatedBy: { stringValue: staffEmail || "" }
+        };
+        var mask = ["brand","model","km","items","lp","lc","pl","updatedAtMs","updatedBy"].map(function(f){ return "updateMask.fieldPaths=" + f; }).join("&");
+        fetch(BASE + "/schedule_overrides/" + encodeURIComponent(key) + "?key=" + CFG.apiKey + "&" + mask, {
+          method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+          body: JSON.stringify({ fields: fields })
+        }).then(function(res){ if(!res.ok) throw new Error("price " + res.status); alert("تم حفظ أسعار الصف. التطبيق هياخدها في أول تحديث."); })
+          .catch(function(e){ alert(errText(e, "تعذر حفظ الأسعار")); });
+      });
+    });
+  }
+
   function render(){
     var list = $("list");
     if (filter === "workorders"){ renderOrders(); return; }
@@ -1263,6 +1442,8 @@
     var b = e.target.closest("button[data-filter]"); if(!b) return;
     filter = b.getAttribute("data-filter");
     Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function(x){ x.setAttribute("aria-pressed", String(x === b)); });
+    if (filter === "services") { loadServices().then(renderServices).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل الخدمات: ' + esc(errText(err, "")) + '</div>'; }); return; }
+    if (filter === "prices") { renderPrices(); return; }
     if (filter === "team") { loadStaff().then(renderTeam).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل الفريق: ' + esc(errText(err, "")) + '</div>'; }); return; }
     if (filter === "posts") { loadPosts().then(renderPosts).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل المنشورات: ' + esc(errText(err, "")) + '</div>'; }); return; }
     if (filter === "workorders") { loadWorkOrders().then(render).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل أوامر الشغل: ' + esc(err.message) + '</div>'; }); return; }
