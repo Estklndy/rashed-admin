@@ -456,7 +456,7 @@
               }).then(function(r){ if(!r.ok) throw new Error("image " + r.status); return fetch(BASE + "/posts/" + encodeURIComponent(newId) + "?key=" + CFG.apiKey + "&updateMask.fieldPaths=imageRef", {
                 method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
                 body: JSON.stringify({ fields: { imageRef: { stringValue: imgId } } })
-              }); }).then(function(){ res(true); }).catch(function(e){ alert("المنشور اتحفظ بس الصورة مش اتحفظت: " + e.message); res(null); });
+              }); }).then(function(){ res(true); }).catch(function(e){ alert(errText(e, "المنشور اتحفظ بس الصورة مش اتحفظت")); res(null); });
             });
           });
         })
@@ -731,14 +731,19 @@
   }
 
   /* رسالة واضحة بدل «تعذر» المبهمة */
+  /* كل رفض من السيرفر لازم يقول سببه بالعربي، ومفيش رسالة خام بتوصل للموظف لوحدها.
+     403 = القواعد مش متنشرة، 401 = الجلسة، 400 = قيمة مرفوضة، والباقي بيقول الرقم. */
   function errText(e, what){
     var m = String((e && e.message) || e || "");
     if (/403|PERMISSION_DENIED|insufficient permissions/i.test(m)) {
       return "السيرفر رفض الحفظ: قواعد Firestore لسه مش متنشرة. افتح Firebase Console - Firestore - Rules واضغط Publish، وبعدها جرّب تاني. (التفاصيل: " + m + ")";
     }
-    if (/401|unauthorized/i.test(m)) return "الجلسة انتهت. اعمل خروج وادخل تاني. (" + m + ")";
-    if (/network|Failed to fetch/i.test(m)) return "مفيش اتصال بالسيرفر. اتأكد من النت وجرّب تاني. (" + m + ")";
-    return what + " - " + m;
+    if (/401|unauthorized|UNAUTHENTICATED/i.test(m)) return "الجلسة انتهت. اعمل خروج وادخل تاني. (التفاصيل: " + m + ")";
+    if (/network|Failed to fetch/i.test(m)) return "مفيش اتصال بالسيرفر. اتأكد من النت وجرّب تاني. (التفاصيل: " + m + ")";
+    if (/400|INVALID_ARGUMENT|invalid|unsupported|does not support/i.test(m)) {
+      return "السيرفر رفض القيمة نفسها (مش مشكلة صلاحيات). راجع اللي كتبته: الأرقام أرقام، والتاريخ صحيح، والنص مش فاضي. (التفاصيل: " + m + ")";
+    }
+    return (what || "تعذر الحفظ") + " (التفاصيل: " + m + ")";
   }
 
   function orderNoTaken(no, exceptId){
@@ -1104,7 +1109,7 @@
       if (!confirm("حذف الحجز نهائي؟")) return;
       fetch(BASE + "/bookings/" + id, { method:"DELETE", headers:{ Authorization:"Bearer "+token } })
         .then(function(r){ if(!r.ok) throw new Error("delete "+r.status); return loadBookings(); })
-        .then(render).catch(function(e){ alert("تعذر الحذف: " + e.message); });
+        .then(render).catch(function(e){ alert(errText(e, "تعذر الحذف")); });
       return;
     }
     if (act === "noshow"){
