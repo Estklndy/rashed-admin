@@ -416,6 +416,47 @@
     });
   }
 
+
+  /* سجل العربية من أوامر الشغل نفسها — مفيش نسخة تانية، والناقص بيتقال صريح */
+  function orderCharge(o){
+    var lines = (o.estimate || []);
+    if (!lines.length) return { text: "مفيش بنود مسجلة", missing: true };
+    var priced = lines.filter(function(l){ return Number(l.price) > 0; });
+    if (!priced.length) return { text: "البنود مش مسعّرة", missing: true };
+    var dec = o.lineDecisions || {};
+    var accepted = lines.filter(function(l, i){ var d = dec[String(i)] || dec[i]; return !d || d.status === "accepted"; });
+    if (!accepted.length) return { text: "مفيش بنود مقبولة", missing: true };
+    var total = accepted.reduce(function(a, l){ return a + (Number(l.price) || 0); }, 0);
+    return { text: (accepted.length < lines.length ? "المقبول: " : "") + total.toLocaleString("en-US") + " ج", missing: false };
+  }
+  function openCarHistory(id){
+    var o = orders.filter(function(x){ return x.id === id; })[0];
+    if (!o) return;
+    var key = String(o.vehiclePlate || o.vehicle || "").trim();
+    var list = orders.filter(function(x){
+      return String(x.vehiclePlate || x.vehicle || "").trim() === key && key !== "";
+    }).sort(function(a, b){ return (Number(b.closedAtMs) || Number(b.createdAtMs) || 0) - (Number(a.closedAtMs) || Number(a.createdAtMs) || 0); });
+    var ov = document.createElement("div");
+    ov.className = "ov";
+    ov.innerHTML = '<div class="ocard">' +
+      '<div class="ohead"><b>سجل العربية: ' + esc(o.vehicle || "بدون بيانات") + '</b><button type="button" class="x" data-close="1">✕</button></div>' +
+      '<div class="obody">' +
+        (list.length ? list.map(function(x){
+          var charge = orderCharge(x);
+          var work = (x.estimate || []).map(function(l){ return l.name; }).filter(Boolean).join("، ");
+          return '<div class="part" style="display:block;padding:10px 0;border-bottom:1px solid #eef2f7">' +
+            '<b style="font-size:13px">' + (x.orderNo ? esc(x.orderNo) : '<span style="color:#b45309">بدون رقم أمر شغل</span>') + '</b>' +
+            '<div style="font-size:12px;color:#64748b">' + ts(Number(x.closedAtMs) || Number(x.createdAtMs) || 0) + ' · ' + esc(x.branchName || "بدون فرع") + ' · ' + esc(x.status === "closed" ? "مغلق" : "مفتوح") + '</div>' +
+            '<div style="font-size:12.5px">' + (work ? esc(work) : '<span style="color:#b45309">مفيش أعمال مسجلة</span>') + '</div>' +
+            '<div style="font-size:12.5px">' + (charge.missing ? '<span style="color:#b45309">' + esc(charge.text) + '</span>' : 'اتحسب: ' + esc(charge.text)) + '</div>' +
+          '</div>';
+        }).join("") : '<div class="empty">مفيش أوامر شغل تانية للعربية دي.</div>') +
+      '</div>' +
+    '</div>';
+    document.body.appendChild(ov);
+    ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
+  }
+
   function render(){
     var list = $("list");
     if (filter === "workorders"){ renderOrders(); return; }
@@ -552,6 +593,7 @@
         '<div class="actions">' +
           (!closed && next ? '<button class="ok" data-act="advance" data-id="' + o.id + '" data-stage="' + next[0] + '">' + esc(next[1]) + '</button>' : '') +
           '<button class="alt" data-act="setno" data-id="' + o.id + '">' + (o.orderNo ? 'تغيير رقم أمر الشغل' : 'إدخال رقم أمر الشغل') + '</button>' +
+          '<button class="alt" data-act="carhistory" data-id="' + o.id + '">سجل العربية</button>' +
           (!closed ? '<button class="alt" data-act="estimate" data-id="' + o.id + '">ملاحظات الفحص والمقايسة</button>' : '') +
           (!closed ? '<button class="alt" data-act="close" data-id="' + o.id + '">إغلاق واعتماد</button>' : '') +
         '</div></div>';
@@ -894,6 +936,7 @@
   $("list").addEventListener("click", function(e){
     var b = e.target.closest("button[data-act]"); if(!b) return;
     var id = b.getAttribute("data-id"), act = b.getAttribute("data-act");
+    if (act === "carhistory"){ openCarHistory(id); return; }
     if (act === "editpost"){ openPostEditor(id); return; }
     if (act === "togglepost"){
       var p = posts.filter(function(x){ return x.id === id; })[0];
