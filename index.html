@@ -772,7 +772,7 @@
     document.querySelectorAll("[data-delsvc]").forEach(function(btn){
       btn.addEventListener("click", function(){
         var id = btn.getAttribute("data-delsvc");
-        if (!confirm("تحذف الخدمة دي من التطبيق؟")) return;
+        if (btn.getAttribute("data-armed") !== "1") { btn.setAttribute("data-armed","1"); btn.textContent = "تأكيد الحذف"; return; }
         fetch(BASE + "/services/" + encodeURIComponent(id) + "?key=" + CFG.apiKey, { method:"DELETE", headers:{ Authorization:"Bearer "+token } })
           .then(function(r){ if(!r.ok) throw new Error("del " + r.status); return loadServices(); })
           .then(renderServices)
@@ -902,7 +902,7 @@
       btn.addEventListener("click", function(){
         var r = rows[Number(btn.getAttribute("data-delrow"))];
         if (!r) return;
-        if (!confirm("تحذف الصف ده من جدول الصيانة؟")) return;
+        if (btn.getAttribute("data-armed") !== "1") { btn.setAttribute("data-armed","1"); btn.textContent = "تأكيد حذف الصف"; return; }
         var key = scheduleKey(r.b, r.m, r.k);
         fetch(BASE + "/schedule_overrides/" + encodeURIComponent(key) + "?key=" + CFG.apiKey, { method:"DELETE", headers:{ Authorization:"Bearer "+token } })
           .then(function(res){ if(!res.ok) throw new Error("delrow " + res.status); alert("اتحذف. التطبيق هيرجع للجدول المدمج."); })
