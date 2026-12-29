@@ -63,6 +63,20 @@
     .tl-meta{grid-column:2;font-size:11px;color:#64748b}
     .tl-span{grid-column:3;grid-row:1 / span 2;font-size:11px;color:#475569;background:#f1f5f9;border-radius:8px;padding:3px 7px;white-space:nowrap}
     .tl.now .tl-span{background:#dcfce7;color:#166534}
+    .ov{position:fixed;inset:0;background:rgba(15,23,42,.55);display:flex;align-items:flex-end;z-index:50}
+    .ocard{background:#fff;width:100%;max-height:92vh;border-radius:18px 18px 0 0;display:flex;flex-direction:column}
+    .ohead{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid #eef2f7;font-size:15px}
+    .ohead .x{border:0;background:#f1f5f9;border-radius:50%;width:32px;height:32px;font-size:15px}
+    .obody{padding:12px 16px;overflow-y:auto}
+    .olabel{display:block;font-size:12.5px;color:#475569;margin:10px 0 6px}
+    .obody textarea,.erow input{width:100%;border:1.5px solid #e2e8f0;border-radius:10px;padding:9px 10px;font-size:13.5px;font-family:inherit}
+    .erow{display:grid;grid-template-columns:1fr 84px 34px;gap:6px;margin-bottom:6px}
+    .erow .rm{border:0;background:#fff1f2;color:#9f1239;border-radius:8px;font-size:15px}
+    .ofoot{padding:12px 16px;border-top:1px solid #eef2f7}
+    .ofoot .ok{width:100%}
+    .notes{margin-top:8px;font-size:12.5px;color:#334155;background:#f8fafc;border-radius:8px;padding:7px 9px}
+    .est{margin-top:8px;border-top:1px dashed #e2e8f0;padding-top:8px}
+    .part.total{border-top:1px solid #e2e8f0;font-weight:700}
 </style>
 </head>
 <body>
@@ -185,6 +199,17 @@
           return { id: d.name.split("/").pop(), orderNo: val(f.orderNo), customerName: val(f.customerName),
             phone: val(f.phone), vehicle: val(f.vehicle), branchName: val(f.branchName), typeLabel: val(f.typeLabel),
             status: val(f.status)||"open", closedAtMs: val(f.closedAtMs), createdAtMs: val(f.createdAtMs), waitingFor: val(f.waitingFor),
+            inspectionNotes: val(f.inspectionNotes),
+            estimateAtMs: val(f.estimateAtMs), estimateBy: val(f.estimateBy),
+            estimate: ((f.estimate&&f.estimate.arrayValue&&f.estimate.arrayValue.values)||[]).map(function(v){
+              var g=(v.mapValue&&v.mapValue.fields)||{};
+              return { name: val(g.name), price: val(g.price) };
+            }).filter(function(x){ return !!x.name; }),
+            customerDecision: (function(){
+              var m = f.customerDecision && f.customerDecision.mapValue && f.customerDecision.mapValue.fields;
+              if (!m) return null;
+              return { status: val(m.status), atMs: Number(val(m.atMs))||0, uid: val(m.uid), reason: val(m.reason) };
+            })(),
             consumables: ((f.consumables&&f.consumables.arrayValue&&f.consumables.arrayValue.values)||[]).map(function(v){
               var g=(v.mapValue&&v.mapValue.fields)||{};
               return { name: val(g.name), unit: val(g.unit)||"وحدة", price: val(g.price) };
@@ -297,6 +322,16 @@
           ((o.waitingFor || st.some(function(x){ return x.stage === "waiting_parts"; })) ? ' (الانتظار مش محسوب)' : '') + '</div>' +
         '</div>' +
         '<div class="timeline">' + rows + '</div>' +
+        (o.inspectionNotes ? '<div class="notes"><b>ملاحظات الفحص:</b> ' + esc(o.inspectionNotes) + '</div>' : '') +
+        ((o.estimate && o.estimate.length) ? '<div class="est"><div class="parts-h">المقايسة (' + o.estimate.length + ' بند)</div>' +
+          o.estimate.map(function(e){ return '<div class="part"><span>' + esc(e.name) + '</span><em>' + (Number(e.price)>0 ? Number(e.price).toLocaleString("en-US") + ' ج' : '—') + '</em></div>'; }).join("") +
+          '<div class="part total"><span>الإجمالي</span><em>' + Number(o.estimate.reduce(function(a,b){ return a + (Number(b.price)||0); },0)).toLocaleString("en-US") + ' ج</em></div>' +
+          (o.customerDecision
+            ? (o.customerDecision.status === "approved"
+                ? '<div class="grace ok">العميل وافق ' + ts(o.customerDecision.atMs) + '</div>'
+                : '<div class="grace late">العميل رفض ' + ts(o.customerDecision.atMs) + (o.customerDecision.reason ? ' - ' + esc(o.customerDecision.reason) : '') + '</div>')
+            : '<div class="grace">مستني رد العميل على المقايسة</div>') +
+          '</div>' : '') +
         ((o.consumables && o.consumables.length) ?
           '<div class="parts"><div class="parts-h">مستهلكات على أمر الشغل (' + o.consumables.length + ')</div>' +
           o.consumables.map(function(pp, i){ return '<div class="part"><span>' + esc(pp.name) + '</span><em>' + esc(pp.unit) + '</em>' +
@@ -305,6 +340,7 @@
           '</div>' : '') +
         '<div class="actions">' +
           (!closed && next ? '<button class="ok" data-act="advance" data-id="' + o.id + '" data-stage="' + next[0] + '">' + esc(next[1]) + '</button>' : '') +
+          (!closed ? '<button class="alt" data-act="estimate" data-id="' + o.id + '">ملاحظات الفحص والمقايسة</button>' : '') +
           (!closed ? '<button class="alt" data-act="close" data-id="' + o.id + '">إغلاق واعتماد</button>' : '') +
         '</div></div>';
     }).join("");
@@ -352,6 +388,87 @@
       .then(function(){ filter = "workorders"; Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function(x){ x.setAttribute("aria-pressed", String(x.getAttribute("data-filter")==="workorders")); }); return loadWorkOrders(); })
       .then(render)
       .catch(function(e){ alert("تعذر إنشاء أمر الشغل: " + e.message); });
+  }
+
+  function openEstimateEditor(id){
+    var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
+    var ov = document.createElement("div");
+    ov.className = "ov";
+    var lines = (o.estimate && o.estimate.length) ? o.estimate.slice() : [{ name: "", price: "" }];
+    var rowsHtml = function(){
+      return lines.map(function(l, i){
+        return '<div class="erow"><input data-i="' + i + '" data-f="name" placeholder="البند (مثال: زيت محرك)" value="' + esc(l.name||"") + '">' +
+               '<input data-i="' + i + '" data-f="price" inputmode="decimal" placeholder="السعر" value="' + esc(l.price||"") + '">' +
+               '<button type="button" class="rm" data-rm="' + i + '">×</button></div>';
+      }).join("");
+    };
+    ov.innerHTML = '<div class="ocard">' +
+      '<div class="ohead"><b>ملاحظات الفحص والمقايسة</b><button type="button" class="x" data-close="1">✕</button></div>' +
+      '<div class="obody">' +
+        '<label class="olabel">ملاحظات الفحص (يشوفها العميل)</label>' +
+        '<textarea id="estNotes" rows="3" placeholder="مثال: تيل فرامل أمامي محتاج تغيير"></textarea>' +
+        '<label class="olabel">بنود المقايسة</label>' +
+        '<div id="estRows">' + rowsHtml() + '</div>' +
+        '<button type="button" class="ok" id="addLine">+ بند</button>' +
+        '<p class="parts-note">الإجمالي بيتحسب من البنود.</p>' +
+      '</div>' +
+      '<div class="ofoot"><button type="button" class="ok" id="saveEst">حفظ وإرسال للعميل</button></div>' +
+    '</div>';
+    document.body.appendChild(ov);
+    var bindRows = function(){
+      ov.querySelectorAll("[data-f]").forEach(function(inp){
+        inp.addEventListener("input", function(){
+          var i = Number(inp.getAttribute("data-i")), f = inp.getAttribute("data-f");
+          lines[i][f] = inp.value;
+        });
+      });
+      ov.querySelectorAll("[data-rm]").forEach(function(b){
+        b.addEventListener("click", function(){
+          if (typeof syncFromDom === "function") syncFromDom();
+          lines.splice(Number(b.getAttribute("data-rm")), 1);
+          if (!lines.length) lines.push({ name: "", price: "" });
+          ov.querySelector("#estRows").innerHTML = rowsHtml(); bindRows();
+        });
+      });
+    };
+    var syncFromDom = function(){
+      var rows = ov.querySelectorAll("#estRows .erow");
+      lines = Array.prototype.map.call(rows, function(row){
+        var n = row.querySelector('[data-f="name"]'), pr = row.querySelector('[data-f="price"]');
+        return { name: n ? n.value : "", price: pr ? pr.value : "" };
+      });
+    };
+    bindRows();
+    ov.querySelector("#addLine").addEventListener("click", function(){ syncFromDom(); lines.push({ name: "", price: "" }); ov.querySelector("#estRows").innerHTML = rowsHtml(); bindRows(); });
+    ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
+    ov.querySelector("#saveEst").addEventListener("click", function(){
+      var notes = ov.querySelector("#estNotes").value.trim();
+      var clean = [];
+      ov.querySelectorAll("#estRows .erow").forEach(function(row){
+        var n = row.querySelector('[data-f="name"]');
+        var pr = row.querySelector('[data-f="price"]');
+        var name = n ? String(n.value || "").trim() : "";
+        if (!name) return;
+        clean.push({ name: name, price: pr ? String(pr.value || "").trim() : "" });
+      });
+      var fields = {
+        inspectionNotes: { stringValue: notes },
+        estimateAtMs: { integerValue: String(Date.now()) },
+        estimateBy: { stringValue: staffEmail || "" },
+        estimate: arr(clean.map(function(l){
+          var f = { name: { stringValue: l.name } };
+          if (l.price) f.price = { integerValue: String(parseInt(l.price, 10) || 0) };
+          return f;
+        }))
+      };
+      var mask = ["inspectionNotes","estimateAtMs","estimateBy","estimate"].map(function(k){ return "updateMask.fieldPaths=" + k; }).join("&");
+      fetch(BASE + "/work_orders/" + id + "?" + mask, { method:"PATCH",
+        headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
+        body: JSON.stringify({ fields: fields }) })
+        .then(function(r){ if(!r.ok) throw new Error("save "+r.status); ov.remove(); return loadWorkOrders(); })
+        .then(render)
+        .catch(function(e){ alert("تعذر حفظ المقايسة: " + e.message); });
+    });
   }
 
   function advanceOrder(id, stage){
@@ -495,6 +612,7 @@
     if (act === "create_order"){ createOrder(id); return; }
     if (act === "advance"){ advanceOrder(id, b.getAttribute("data-stage")); return; }
     if (act === "close"){ closeOrder(id); return; }
+    if (act === "estimate"){ openEstimateEditor(id); return; }
     if (act === "saveprices"){ savePrices(id, b); return; }
     if (act === "delete"){
       if (!confirm("حذف الحجز نهائي؟")) return;
