@@ -109,6 +109,7 @@
       <button data-filter="declined" aria-pressed="false">مرفوض</button>
       <button data-filter="all" aria-pressed="false">الكل</button>
       <button data-filter="workorders" aria-pressed="false">أوامر الشغل</button>
+      <button data-filter="posts" aria-pressed="false">المنشورات</button>
     </div>
     <div id="list"></div>
   </div>
@@ -242,6 +243,177 @@
             stages: st.map(function(v){ var g=(v.mapValue&&v.mapValue.fields)||{}; return { stage: val(g.stage), atMs: val(g.atMs), by: val(g.by) }; }) };
         });
       });
+  }
+
+
+  /* ---------------- المنشورات: عروض وخدمات ----------------
+     مصدر واحد للحقيقة هو مجموعة posts. الإدارة بس هي اللي بتنشر.
+     اللايكات مستند لكل عميل تحت posts/{id}/likes/{uid}، والعدد بيتحسب منهم. */
+  var posts = [];
+  var SERVICES_LIST = [
+    { key: "periodic", label: "صيانة دورية" },
+    { key: "repair", label: "إصلاح أعطال" },
+    { key: "inspection", label: "فحص السيارة" },
+    { key: "inquiry", label: "استشارة / استفسار" }
+  ];
+  function loadPosts(){
+    return fetch(BASE + "/posts?key=" + CFG.apiKey + "&pageSize=100", { headers: { Authorization: "Bearer " + token } })
+      .then(function(r){ if(!r.ok) throw new Error("posts " + r.status); return r.json(); })
+      .then(function(j){
+        posts = ((j.documents) || []).map(function(d){
+          var o = {}, f = d.fields || {};
+          Object.keys(f).forEach(function(k){
+            var v = f[k];
+            o[k] = v.stringValue !== undefined ? v.stringValue
+                 : v.integerValue !== undefined ? Number(v.integerValue)
+                 : v.booleanValue !== undefined ? v.booleanValue
+                 : null;
+          });
+          o.id = d.name.split("/").pop();
+          return o;
+        });
+        return Promise.all(posts.map(function(p){
+          return fetch(BASE + "/posts/" + encodeURIComponent(p.id) + "/likes?key=" + CFG.apiKey + "&pageSize=1000&mask.fieldPaths=uid")
+            .then(function(r){ return r.ok ? r.json() : { documents: [] }; })
+            .then(function(j){ p.likes = ((j.documents) || []).length; })
+            .catch(function(){ p.likes = 0; });
+        })).then(function(){ return posts; });
+      });
+  }
+
+  function postCard(p){
+    var kind = p.kind === "service" ? "خدمة" : "عرض";
+    var svc = p.kind === "service" ? (SERVICES_LIST.filter(function(x){ return x.key === p.serviceKey; })[0] || {}).label || "بدون ربط بخدمة" : "";
+    return '<div class="card">' +
+      '<div class="row"><div><div class="name">' + esc(p.title || "بدون عنوان") + '</div>' +
+      '<div class="phone">' + esc(kind) + (svc ? ' · ' + esc(svc) : '') + (p.active === false ? ' · متوقف' : ' · منشور') + '</div></div>' +
+      '<span class="chip ' + (p.active === false ? "declined" : "accepted") + '">♥ ' + (p.likes || 0) + '</span></div>' +
+      '<div class="meta">' +
+        (p.body ? '<div>' + esc(String(p.body).slice(0, 220)) + '</div>' : '') +
+        (Number(p.price) > 0 ? '<div>السعر: ' + Number(p.price).toLocaleString("en-US") + ' ج</div>' : '') +
+        (p.validUntil ? '<div>ساري لحد: ' + esc(fmtDate(p.validUntil)) + '</div>' : '') +
+        '<div>نُشر: ' + (p.publishedAtMs ? ts(p.publishedAtMs) : '—') + (p.publishedBy ? ' · ' + esc(p.publishedBy) : '') + '</div>' +
+      '</div>' +
+      '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+        '<button class="btn" data-act="editpost" data-id="' + esc(p.id) + '" style="width:auto;padding:6px 14px;font-size:12.5px">تعديل</button>' +
+        '<button class="btn" data-act="togglepost" data-id="' + esc(p.id) + '" style="width:auto;padding:6px 14px;font-size:12.5px">' + (p.active === false ? 'نشر' : 'إيقاف') + '</button>' +
+        '<button class="btn" data-act="delpost" data-id="' + esc(p.id) + '" style="width:auto;padding:6px 14px;font-size:12.5px;background:#fff1f2;color:#9f1239">حذف</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderPosts(){
+    var list = $("list");
+    list.innerHTML = '<div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn" id="newPost" style="width:auto;padding:8px 16px">+ منشور جديد</button></div>' +
+      (posts.length ? posts.map(postCard).join("") : '<div class="empty">مفيش منشورات لسه. أول منشور يظهر في التطبيق لكل العملاء.</div>');
+    var nb = $("newPost"); if (nb) nb.addEventListener("click", function(){ openPostEditor(null); });
+  }
+
+  function compressImage(file, cb){
+    var fr = new FileReader();
+    fr.onload = function(){
+      var img = new Image();
+      img.onload = function(){
+        var max = 900, w = img.width, h = img.height;
+        if (w > max || h > max) { var k = Math.min(max / w, max / h); w = Math.round(w * k); h = Math.round(h * k); }
+        var c = document.createElement("canvas"); c.width = w; c.height = h;
+        c.getContext("2d").drawImage(img, 0, 0, w, h);
+        cb(c.toDataURL("image/jpeg", 0.72));
+      };
+      img.src = fr.result;
+    };
+    fr.readAsDataURL(file);
+  }
+
+  function openPostEditor(id){
+    var p = posts.filter(function(x){ return x.id === id; })[0] || { kind: "offer", active: true };
+    var ov = document.createElement("div");
+    ov.className = "ov";
+    ov.innerHTML = '<div class="ocard">' +
+      '<div class="ohead"><b>' + (id ? 'تعديل منشور' : 'منشور جديد') + '</b><button type="button" class="x" data-close="1">✕</button></div>' +
+      '<div class="obody">' +
+        '<label class="olabel">النوع</label>' +
+        '<select id="pKind"><option value="offer"' + (p.kind === "offer" ? " selected" : "") + '>عرض (نص حر + سعر اختياري)</option>' +
+        '<option value="service"' + (p.kind === "service" ? " selected" : "") + '>خدمة (لازم تختار خدمة من القائمة)</option></select>' +
+        '<label class="olabel">الخدمة (لو النوع خدمة)</label>' +
+        '<select id="pService"><option value="">— اختر الخدمة —</option>' +
+        SERVICES_LIST.map(function(x){ return '<option value="' + x.key + '"' + (p.serviceKey === x.key ? " selected" : "") + '>' + esc(x.label) + '</option>'; }).join("") + '</select>' +
+        '<label class="olabel">العنوان</label><input id="pTitle" value="' + esc(p.title || "") + '" placeholder="مثال: خصم 20% على تغيير الزيت">' +
+        '<label class="olabel">التفاصيل</label><textarea id="pBody" rows="4" placeholder="اكتب العرض أو الخدمة بالتفصيل">' + esc(p.body || "") + '</textarea>' +
+        '<label class="olabel">السعر (اختياري)</label><input id="pPrice" inputmode="decimal" value="' + esc(Number(p.price) > 0 ? String(p.price) : "") + '" placeholder="مثال: 2500">' +
+        '<label class="olabel">ساري لحد (اختياري)</label><input id="pUntil" type="date" value="' + esc(p.validUntil || "") + '">' +
+        '<label class="olabel">صورة (اختياري)</label><input id="pImage" type="file" accept="image/*">' +
+        '<p class="parts-note" id="pImageNote">' + (p.imageRef ? 'فيه صورة محفوظة للمنشور ده. اختيار صورة جديدة يستبدلها.' : 'من غير صورة، المنشور هيظهر نص بس.') + '</p>' +
+        '<label class="olabel"><input type="checkbox" id="pActive" ' + (p.active === false ? "" : "checked") + '> منشور وظاهر للعملاء</label>' +
+      '</div>' +
+      '<div class="ofoot"><button type="button" class="ok" id="savePost">حفظ</button></div>' +
+    '</div>';
+    document.body.appendChild(ov);
+    ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
+    ov.querySelector("#savePost").addEventListener("click", function(){
+      var btn = this; btn.disabled = true;
+      var kind = ov.querySelector("#pKind").value;
+      var title = ov.querySelector("#pTitle").value.trim();
+      var body = ov.querySelector("#pBody").value.trim();
+      var svc = ov.querySelector("#pService").value;
+      var price = parseInt(String(ov.querySelector("#pPrice").value || "").replace(/[^0-9]/g, ""), 10) || 0;
+      var until = ov.querySelector("#pUntil").value;
+      var active = ov.querySelector("#pActive").checked;
+      if (!title) { alert("العنوان مطلوب."); btn.disabled = false; return; }
+      if (kind === "service" && !svc) { alert("لو النوع خدمة، اختار الخدمة اللي الحجز هيروح عليها."); btn.disabled = false; return; }
+      var fields = {
+        kind: { stringValue: kind },
+        title: { stringValue: title },
+        body: { stringValue: body },
+        active: { booleanValue: active }
+      };
+      if (kind === "service") fields.serviceKey = { stringValue: svc };
+      if (price > 0) fields.price = { integerValue: String(price) };
+      if (until) fields.validUntil = { stringValue: until };
+      var mask = ["kind","title","body","active","serviceKey","price","validUntil"].map(function(k){ return "updateMask.fieldPaths=" + k; }).join("&");
+      var req;
+      if (id) {
+        req = fetch(BASE + "/posts/" + encodeURIComponent(id) + "?key=" + CFG.apiKey + "&" + mask, {
+          method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+          body: JSON.stringify({ fields: fields })
+        });
+      } else {
+        fields.publishedAtMs = { integerValue: String(Date.now()) };
+        fields.publishedBy = { stringValue: staffEmail || "" };
+        req = fetch(BASE + "/posts?key=" + CFG.apiKey, {
+          method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+          body: JSON.stringify({ fields: fields })
+        });
+      }
+      req.then(function(r){ if(!r.ok) throw new Error("save " + r.status); return r.json(); })
+        .then(function(doc){
+          var newId = id || (doc && doc.name ? doc.name.split("/").pop() : "");
+          var file = ov.querySelector("#pImage").files[0];
+          if (!file || !newId) return null;
+          return new Promise(function(res){
+            compressImage(file, function(dataUrl){
+              if (String(dataUrl).length > 700000) { alert("الصورة كبيرة. اختار صورة أصغر."); res(null); return; }
+              var imgId = "post_" + newId;
+              var imgFields = {
+                uid: { stringValue: "staff" }, slot: { stringValue: "post" },
+                data: { stringValue: dataUrl }, bytes: { integerValue: String(dataUrl.length) },
+                updatedAtMs: { integerValue: String(Date.now()) }
+              };
+              fetch(BASE + "/images/" + imgId + "?key=" + CFG.apiKey + "&" + ["uid","slot","data","bytes","updatedAtMs"].map(function(k){ return "updateMask.fieldPaths=" + k; }).join("&"), {
+                method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+                body: JSON.stringify({ fields: imgFields })
+              }).then(function(r){ if(!r.ok) throw new Error("image " + r.status); return fetch(BASE + "/posts/" + encodeURIComponent(newId) + "?key=" + CFG.apiKey + "&updateMask.fieldPaths=imageRef", {
+                method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+                body: JSON.stringify({ fields: { imageRef: { stringValue: imgId } } })
+              }); }).then(function(){ res(true); }).catch(function(e){ alert("المنشور اتحفظ بس الصورة مش اتحفظت: " + e.message); res(null); });
+            });
+          });
+        })
+        .then(function(){ ov.remove(); return loadPosts(); })
+        .then(renderPosts)
+        .catch(function(err){ alert(errText(err, "تعذر حفظ المنشور")); })
+        .then(function(){ btn.disabled = false; });
+    });
   }
 
   function render(){
@@ -714,6 +886,7 @@
     var b = e.target.closest("button[data-filter]"); if(!b) return;
     filter = b.getAttribute("data-filter");
     Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function(x){ x.setAttribute("aria-pressed", String(x === b)); });
+    if (filter === "posts") { loadPosts().then(renderPosts).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل المنشورات: ' + esc(errText(err, "")) + '</div>'; }); return; }
     if (filter === "workorders") { loadWorkOrders().then(render).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل أوامر الشغل: ' + esc(err.message) + '</div>'; }); return; }
     render();
   });
@@ -721,6 +894,24 @@
   $("list").addEventListener("click", function(e){
     var b = e.target.closest("button[data-act]"); if(!b) return;
     var id = b.getAttribute("data-id"), act = b.getAttribute("data-act");
+    if (act === "editpost"){ openPostEditor(id); return; }
+    if (act === "togglepost"){
+      var p = posts.filter(function(x){ return x.id === id; })[0];
+      if (!p) return;
+      fetch(BASE + "/posts/" + encodeURIComponent(id) + "?key=" + CFG.apiKey + "&updateMask.fieldPaths=active", {
+        method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify({ fields: { active: { booleanValue: p.active === false } } })
+      }).then(function(r){ if(!r.ok) throw new Error("toggle " + r.status); return loadPosts(); })
+        .then(renderPosts).catch(function(e){ alert(errText(e, "تعذر التغيير")); });
+      return;
+    }
+    if (act === "delpost"){
+      if (!confirm("حذف المنشور نهائي؟")) return;
+      fetch(BASE + "/posts/" + encodeURIComponent(id) + "?key=" + CFG.apiKey, { method: "DELETE", headers: { Authorization: "Bearer " + token } })
+        .then(function(r){ if(!r.ok) throw new Error("delete " + r.status); return loadPosts(); })
+        .then(renderPosts).catch(function(e){ alert(errText(e, "تعذر الحذف")); });
+      return;
+    }
     if (act === "create_order"){ createOrder(id); return; }
     if (act === "advance"){ advanceOrder(id, b.getAttribute("data-stage")); return; }
     if (act === "close"){ closeOrder(id); return; }
