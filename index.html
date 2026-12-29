@@ -391,8 +391,8 @@
       var price = parseInt(String(ov.querySelector("#pPrice").value || "").replace(/[^0-9]/g, ""), 10) || 0;
       var until = ov.querySelector("#pUntil").value;
       var active = ov.querySelector("#pActive").checked;
-      if (!title) { alert("العنوان مطلوب."); btn.disabled = false; return; }
-      if (kind === "service" && !svc) { alert("لو النوع خدمة، اختار الخدمة اللي الحجز هيروح عليها."); btn.disabled = false; return; }
+      if (!title) { alert("العنوان مطلوب."); var sb = ov.querySelector("#saveEst"); if (sb) sb.disabled = false; return; }
+      if (kind === "service" && !svc) { alert("لو النوع خدمة، اختار الخدمة اللي الحجز هيروح عليها."); var sb = ov.querySelector("#saveEst"); if (sb) sb.disabled = false; return; }
       var fields = {
         kind: { stringValue: kind },
         title: { stringValue: title },
@@ -609,6 +609,20 @@
             var state = d ? (d.status === 'accepted' ? '<span style="color:#166534">موافق ' + ts(d.atMs) + '</span>' : '<span style="color:#9f1239">مرفوض ' + ts(d.atMs) + '</span>') : '<span style="color:#92400e">مستني قرار العميل</span>';
             return '<div class="part"><span>' + esc(e.name) + (e.validUntil ? ' <small style="color:#64748b">· ساري لحد ' + esc(fmtDate(e.validUntil)) + '</small>' : '') + ' — ' + state + '</span><em>' + (Number(e.price)>0 ? Number(e.price).toLocaleString("en-US") + ' ج' : '—') + '</em></div>';
           }).join("") +
+          (function(){
+            var mats = 0, labour = 0, parts = 0;
+            o.estimate.forEach(function(l){
+              var n = String(l.name || ""), p = Number(l.price) || 0;
+              if (/مصنعية/.test(n)) labour += p;
+              else if (/مواد|خامات/.test(n)) mats += p;
+              else parts += p;
+            });
+            var grand = parts + mats + labour;
+            return '<div class="part sub"><span>إجمالي قطع الغيار</span><em>' + parts.toLocaleString("en-US") + ' ج</em></div>' +
+                   '<div class="part sub"><span>المواد والخامات</span><em>' + mats.toLocaleString("en-US") + ' ج</em></div>' +
+                   '<div class="part sub"><span>مصاريف الصيانة</span><em>' + labour.toLocaleString("en-US") + ' ج</em></div>' +
+                   '<div class="part total"><span>إجمالي الصيانة</span><em>' + grand.toLocaleString("en-US") + ' ج</em></div>';
+          })() +
           '<div class="part total"><span>إجمالي البنود اللي وافق عليها العميل</span><em>' + Number(o.estimate.reduce(function(a,b,i){
              var d = (o.lineDecisions || {})[String(i)] || (o.lineDecisions || {})[i];
              return a + (d && d.status === 'accepted' ? (Number(b.price)||0) : 0);
@@ -811,6 +825,14 @@
       });
       syncNotes();
       var cleanNotes = notes.map(function(n){ return String(n.name || "").trim(); }).filter(Boolean);
+      /* نفس قاعدة العميل: مصنعية واحدة بس، ومصنعية وقائية مش مع أي مصنعية قطع */
+      var isCenterLab = function(n){ return /مصنعية.*قطع من المركز/.test(n); };
+      var isCustLab = function(n){ return /مصنعية.*قطع من العميل/.test(n); };
+      var isPrevLab = function(n){ return /مصنعية.*الصيانة الوقائية/.test(n); };
+      var names = clean.map(function(l){ return l.name; });
+      var hasCenter = names.some(isCenterLab), hasCust = names.some(isCustLab), hasPrev = names.some(isPrevLab);
+      if (hasCenter && hasCust) { alert("مينفعش البندين: مصنعية (قطع من المركز) ومصنعية (قطع من العميل) في نفس المقاييسة. العميل بيدفع مصنعية واحدة بس — اختار واحدة منهم."); var sb = ov.querySelector("#saveEst"); if (sb) sb.disabled = false; return; }
+      if ((hasCenter || hasCust) && hasPrev) { alert("مصنعية الصيانة الوقائية مش بتتضاف مع مصنعية القطع. شيل واحدة منهم."); var sb = ov.querySelector("#saveEst"); if (sb) sb.disabled = false; return; }
       var fields = {
         inspectionItems: arr(cleanNotes.map(function(nm){ return { name: { stringValue: nm } }; })),
         inspectionNotes: { stringValue: notesGeneral },
