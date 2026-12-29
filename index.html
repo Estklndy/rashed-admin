@@ -273,7 +273,7 @@
             })(),
             consumables: ((f.consumables&&f.consumables.arrayValue&&f.consumables.arrayValue.values)||[]).map(function(v){
               var g=(v.mapValue&&v.mapValue.fields)||{};
-              return { name: val(g.name), unit: val(g.unit)||"وحدة", price: val(g.price) };
+              return { name: val(g.name), unit: val(g.unit)||"وحدة", price: val(g.price), raw: val(g.raw) };
             }).filter(function(x){ return !!x.name; }),
             stages: st.map(function(v){ var g=(v.mapValue&&v.mapValue.fields)||{}; return { stage: val(g.stage), atMs: val(g.atMs), by: val(g.by) }; }) };
         });
@@ -707,7 +707,10 @@
         '</div>' +
         (r.consumables && r.consumables.length
           ? '<div class="parts"><div class="parts-h">مستهلكات مطلوبة (' + r.consumables.length + ') — السعر يتحدد من الفرع</div>' +
-            r.consumables.map(function(p){ return '<div class="part"><span>' + esc(p.name) + '</span><em>' + esc(p.unit) + '</em></div>'; }).join("") +
+            r.consumables.map(function(p){
+              var rawNote = (p.raw && p.raw !== p.name) ? '<div style="font-size:11px;color:#64748b">في القايمة: ' + esc(p.raw) + '</div>' : '';
+              return '<div class="part"><span>' + esc(p.name) + rawNote + '</span><em>' + esc(p.unit) + '</em></div>';
+            }).join("") +
             '<div class="parts-note">الموظف يراجع القطع ويحدد سعرها قبل ما تتضاف للتقدير.</div></div>'
           : "") +
         (function(){
@@ -838,7 +841,7 @@
           '</div>' : '') +
         ((o.consumables && o.consumables.length) ?
           '<div class="parts"><div class="parts-h">مستهلكات على أمر الشغل (' + o.consumables.length + ')</div>' +
-          o.consumables.map(function(pp, i){ return '<div class="part"><span>' + esc(pp.name) + '</span><em>' + esc(pp.unit) + '</em>' +
+          o.consumables.map(function(pp, i){ return '<div class="part"><span>' + esc(pp.name) + ((pp.raw && pp.raw !== pp.name) ? '<div style="font-size:11px;color:#64748b">في القايمة: ' + esc(pp.raw) + '</div>' : '') + '</span><em>' + esc(pp.unit) + '</em>' +
             '<input class="price" data-price="' + i + '" inputmode="decimal" placeholder="السعر" value="' + esc(pp.price || "") + '"' + (closed ? ' disabled' : '') + '></div>'; }).join("") +
           (closed ? '' : '<button class="ok" data-act="saveprices" data-id="' + o.id + '" style="margin-top:8px">حفظ أسعار المستهلكات</button>') +
           '</div>' : '') +
