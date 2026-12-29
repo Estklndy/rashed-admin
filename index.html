@@ -189,6 +189,25 @@
       });
   }
 
+
+  /* اللي عمل المرحلة يتسجل في مستند منفصل تحت أمر الشغل، ومش بيتكتب في المستند
+     اللي العميل بيقراه. العميل يشوف المرحلة ووقتها بس. */
+  function postAudit(orderId, stage, atMs, by){
+    var id = "a" + atMs;
+    return fetch(BASE + "/work_orders/" + encodeURIComponent(orderId) + "/audit/" + id + "?key=" + CFG.apiKey, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({ fields: {
+        stage: { stringValue: stage },
+        atMs: { integerValue: String(atMs) },
+        by: { stringValue: by || staffEmail || "" }
+      } })
+    }).then(function(r){ if (!r.ok) throw new Error("audit " + r.status); return true; });
+  }
+  function stagePayload(list){
+    return arr(list.map(function(x){ return { stage:{stringValue:x.stage}, atMs:{integerValue:String(x.atMs)} }; }));
+  }
+
   function loadWorkOrders(){
     var body = { structuredQuery: { from: [{ collectionId: "work_orders" }],
       orderBy: [{ field: { fieldPath: "createdAtMs" }, direction: "DESCENDING" }], limit: 100 }};
@@ -242,6 +261,19 @@
             }).filter(function(x){ return !!x.name; }),
             stages: st.map(function(v){ var g=(v.mapValue&&v.mapValue.fields)||{}; return { stage: val(g.stage), atMs: val(g.atMs), by: val(g.by) }; }) };
         });
+        return Promise.all(orders.map(function(o){
+          return fetch(BASE + "/work_orders/" + encodeURIComponent(o.id) + "/audit?pageSize=200&key=" + CFG.apiKey, { headers: { Authorization: "Bearer " + token } })
+            .then(function(r){ return r.ok ? r.json() : { documents: [] }; })
+            .then(function(j){
+              o.audit = {};
+              ((j.documents) || []).forEach(function(d){
+                var g = (d.fields || {});
+                var stg = val(g.stage), at = Number(val(g.atMs)) || 0, by = val(g.by);
+                if (stg) o.audit[stg + "@" + at] = by || "";
+              });
+            })
+            .catch(function(){ o.audit = {}; });
+        })).then(function(){ return orders; });
       });
   }
 
@@ -292,7 +324,7 @@
         (p.body ? '<div>' + esc(String(p.body).slice(0, 220)) + '</div>' : '') +
         (Number(p.price) > 0 ? '<div>السعر: ' + Number(p.price).toLocaleString("en-US") + ' ج</div>' : '') +
         (p.validUntil ? '<div>ساري لحد: ' + esc(fmtDate(p.validUntil)) + '</div>' : '') +
-        '<div>نُشر: ' + (p.publishedAtMs ? ts(p.publishedAtMs) : '—') + (p.publishedBy ? ' · ' + esc(p.publishedBy) : '') + '</div>' +
+        '<div>نُشر: ' + (p.publishedAtMs ? ts(p.publishedAtMs) : '—') + '</div>' +
       '</div>' +
       '<div class="row" style="gap:8px;flex-wrap:wrap">' +
         '<button class="btn" data-act="editpost" data-id="' + esc(p.id) + '" style="width:auto;padding:6px 14px;font-size:12.5px">تعديل</button>' +
@@ -379,7 +411,7 @@
         });
       } else {
         fields.publishedAtMs = { integerValue: String(Date.now()) };
-        fields.publishedBy = { stringValue: staffEmail || "" };
+        fields.publishedByLabel = { stringValue: "الإدارة" };
         req = fetch(BASE + "/posts?key=" + CFG.apiKey, {
           method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
           body: JSON.stringify({ fields: fields })
@@ -388,6 +420,10 @@
       req.then(function(r){ if(!r.ok) throw new Error("save " + r.status); return r.json(); })
         .then(function(doc){
           var newId = id || (doc && doc.name ? doc.name.split("/").pop() : "");
+          if (newId) fetch(BASE + "/post_audit/" + encodeURIComponent(newId) + "?key=" + CFG.apiKey + "&updateMask.fieldPaths=by&updateMask.fieldPaths=atMs", {
+            method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+            body: JSON.stringify({ fields: { by: { stringValue: staffEmail || "" }, atMs: { integerValue: String(Date.now()) } } })
+          }).catch(function(){});
           var file = ov.querySelector("#pImage").files[0];
           if (!file || !newId) return null;
           return new Promise(function(res){
@@ -536,7 +572,7 @@
         return '<div class="tl' + (isCurrent && !closed ? ' now' : '') + '">' +
           '<span class="tl-dot"></span>' +
           '<span class="tl-name">' + esc(label) + '</span>' +
-          '<span class="tl-meta">' + ts(x.atMs) + (x.by ? ' · ' + esc(x.by) : '') + '</span>' +
+          '<span class="tl-meta">' + ts(x.atMs) + (function(){ var who = x.by || ((o.audit || {})[x.stage + "@" + Number(x.atMs)]) || ""; return who ? ' · ' + esc(who) : ''; })() + '</span>' +
           '<span class="tl-span">' + (nxt ? 'استغرقت ' : (closed ? 'انتهى' : 'شغّال من ')) + (span > 0 ? dur(Number(x.atMs), Number(x.atMs)+span) : '—') + '</span>' +
         '</div>';
       }).join("");
@@ -670,7 +706,7 @@
       approved: { booleanValue: false },
       createdAtMs: { integerValue: String(now) },
       consumables: arr((r.consumables || []).map(function(p){ return { name: { stringValue: p.name }, unit: { stringValue: p.unit }, needsQuote: { booleanValue: true } }; })),
-      stages: arr([{ stage: { stringValue: "received" }, atMs: { integerValue: String(now) }, by: { stringValue: staffEmail } }])
+      stages: arr([{ stage: { stringValue: "received" }, atMs: { integerValue: String(now) } }])
     };
     return fetch(BASE + "/work_orders", { method:"POST", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
       body: JSON.stringify({ fields: fields }) })
@@ -779,7 +815,6 @@
         inspectionItems: arr(cleanNotes.map(function(nm){ return { name: { stringValue: nm } }; })),
         inspectionNotes: { stringValue: notesGeneral },
         estimateAtMs: { integerValue: String(Date.now()) },
-        estimateBy: { stringValue: staffEmail || "" },
         estimate: arr(clean.map(function(l){
           var f = { name: { stringValue: l.name } };
           if (l.price) f.price = { integerValue: String(parseInt(l.price, 10) || 0) };
@@ -787,7 +822,7 @@
           return f;
         }))
       };
-      var mask = ["inspectionNotes","inspectionItems","estimateAtMs","estimateBy","estimate"].map(function(k){ return "updateMask.fieldPaths=" + k; }).join("&");
+      var mask = ["inspectionNotes","inspectionItems","estimateAtMs","estimate"].map(function(k){ return "updateMask.fieldPaths=" + k; }).join("&");
       fetch(BASE + "/work_orders/" + id + "?" + mask, { method:"PATCH",
         headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
         body: JSON.stringify({ fields: fields }) })
@@ -805,15 +840,17 @@
       var why = prompt("مستنيين إيه؟ (يظهر في سجل المرحلة)") || "";
       if (why) extra = { waitingFor: { stringValue: why } };
     }
-    st.push({ stage: stage, atMs: Date.now(), by: staffEmail });
-    var payload = arr(st.map(function(x){ return { stage:{stringValue:x.stage}, atMs:{integerValue:String(x.atMs)}, by:{stringValue:x.by||""} }; }));
+    var atMs = Date.now();
+    st.push({ stage: stage, atMs: atMs });
+    var payload = stagePayload(st);
     var fields = { stages: payload };
     var mask = "updateMask.fieldPaths=stages";
     if (extra) { fields.waitingFor = extra.waitingFor; mask += "&updateMask.fieldPaths=waitingFor"; }
     return fetch(BASE + "/work_orders/" + id + "?" + mask, { method:"PATCH",
       headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
       body: JSON.stringify({ fields: fields }) })
-      .then(function(r){ if(!r.ok) throw new Error("update "+r.status); return loadWorkOrders(); })
+      .then(function(r){ if(!r.ok) throw new Error("update "+r.status); return postAudit(id, stage, atMs, staffEmail); })
+      .then(function(){ return loadWorkOrders(); })
       .then(render)
       .catch(function(e){ alert(errText(e, "تعذر تحديث المرحلة")); });
   }
@@ -825,12 +862,12 @@
     var total = prompt("إجمالي الفاتورة (جنيه):") || "";
     var now = Date.now();
     var st = o.stages.slice().sort(function(a,b){ return (Number(a.atMs)||0)-(Number(b.atMs)||0); });
-    st.push({ stage: "delivered", atMs: now, by: staffEmail });
+    st.push({ stage: "delivered", atMs: now });
     var fields = {
       status: { stringValue: "closed" }, approved: { booleanValue: true },
       closedAtMs: { integerValue: String(now) }, workDone: { stringValue: work },
       parts: { stringValue: parts }, total: { stringValue: total },
-      stages: arr(st.map(function(x){ return { stage:{stringValue:x.stage}, atMs:{integerValue:String(x.atMs)}, by:{stringValue:x.by||""} }; }))
+      stages: stagePayload(st)
     };
     var mask = Object.keys(fields).map(function(k){ return "updateMask.fieldPaths="+k; }).join("&");
     return fetch(BASE + "/work_orders/" + id + "?" + mask, { method:"PATCH",
@@ -869,16 +906,15 @@
     var fields = {
       status: { stringValue: "no_show" },
       noShowAtMs: { integerValue: String(now) },
-      noShowBy: { stringValue: staffEmail || "" },
       decidedAtMs: { integerValue: String(now) }
     };
-    var mask = ["status","noShowAtMs","noShowBy","decidedAtMs"].map(function(f){ return "updateMask.fieldPaths=" + f; }).join("&");
+    var mask = ["status","noShowAtMs","decidedAtMs"].map(function(f){ return "updateMask.fieldPaths=" + f; }).join("&");
     return fetch(BASE + "/bookings/" + id + "?" + mask, {
       method:"PATCH", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
       body: JSON.stringify({ fields: fields })
     }).then(function(r){ if(!r.ok) throw new Error("update failed "+r.status); })
       .then(function(){
-        var sf = { status:{ stringValue:"no_show" }, by:{ stringValue: staffEmail || "" }, atMs:{ integerValue: String(now) },
+        var sf = { status:{ stringValue:"no_show" }, atMs:{ integerValue: String(now) },
                    note:{ stringValue:"لم يحضر خلال وقت السماح" } };
         var parts = ["updateMask.fieldPaths=status","updateMask.fieldPaths=by","updateMask.fieldPaths=atMs","updateMask.fieldPaths=note"];
         return fetch(BASE + "/booking_status/" + id + "?" + parts.join("&"), {
