@@ -110,6 +110,7 @@
       <button data-filter="all" aria-pressed="false">الكل</button>
       <button data-filter="workorders" aria-pressed="false">أوامر الشغل</button>
       <button data-filter="posts" aria-pressed="false">المنشورات</button>
+      <button data-filter="team" aria-pressed="false">الفريق</button>
     </div>
     <div id="list"></div>
   </div>
@@ -288,7 +289,17 @@
               });
             })
             .catch(function(){ o.audit = {}; });
-        })).then(function(){ return orders; });
+        })).then(function(){
+          return Promise.all(orders.map(function(o){
+            return fetch(BASE + "/work_orders/" + encodeURIComponent(o.id) + "/private/assignment?key=" + CFG.apiKey, { headers: { Authorization: "Bearer " + token } })
+              .then(function(r){ return r.ok ? r.json() : null; })
+              .then(function(d){
+                var f = (d && d.fields) || null;
+                o.assignment = f ? { engineerEmail: val(f.engineerEmail), engineerName: val(f.engineerName), branchId: val(f.branchId), assignedAtMs: Number(val(f.assignedAtMs))||0, by: val(f.by) } : null;
+              })
+              .catch(function(){ o.assignment = null; });
+          })).then(function(){ return orders; });
+        });
       });
   }
 
@@ -565,6 +576,117 @@
     });
   }
 
+
+  /* ---------------- الفريق: حسابات المهندسين وربطها بالفروع ----------------
+     كل حساب بيتخزن في staff/{email} بدور وفرع. القواعد على السيرفر هي اللي بتمنع
+     المهندس من قراءة فرع تاني، مش الواجهة. */
+  var staff = [];
+  var BRANCHES_LIST = [
+    { id: "maadi", name: "فرع المعادي" },
+    { id: "nasr", name: "فرع مدينة نصر" },
+    { id: "giza", name: "فرع الجيزة" }
+  ];
+  function loadStaff(){
+    return fetch(BASE + "/staff?key=" + CFG.apiKey + "&pageSize=100", { headers: { Authorization: "Bearer " + token } })
+      .then(function(r){ if(!r.ok) throw new Error("staff " + r.status); return r.json(); })
+      .then(function(j){
+        staff = ((j.documents) || []).map(function(d){
+          var f = d.fields || {};
+          return { id: d.name.split("/").pop(), name: val(f.name), email: val(f.email), role: val(f.role) || "admin", branchId: val(f.branchId), branchName: val(f.branchName), active: f.active ? f.active.booleanValue !== false : true };
+        });
+        return staff;
+      });
+  }
+  function renderTeam(){
+    var list = $("list");
+    list.innerHTML = '<div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn" id="newStaff" style="width:auto;padding:8px 16px">+ حساب مهندس</button></div>' +
+      (staff.length ? staff.map(function(m){
+        return '<div class="card"><div class="row"><div><div class="name">' + esc(m.name || m.email || m.id) + '</div>' +
+          '<div class="phone">' + esc(m.email || m.id) + '</div></div>' +
+          '<span class="chip ' + (m.role === 'engineer' ? 'new' : 'accepted') + '">' + esc(m.role === 'engineer' ? 'مهندس' : 'إدارة') + '</span></div>' +
+          '<div class="meta"><div>' + esc(m.branchName || 'كل الفروع') + '</div></div>' +
+          '<div class="row" style="gap:8px"><button class="btn" data-act="editstaff" data-id="' + esc(m.id) + '" style="width:auto;padding:6px 14px;font-size:12.5px">تعديل</button></div></div>';
+      }).join("") : '<div class="empty">مفيش حسابات فريق لسه.</div>');
+    var nb = $("newStaff"); if (nb) nb.addEventListener("click", function(){ openStaffEditor(null); });
+  }
+  function openStaffEditor(id){
+    var m = staff.filter(function(x){ return x.id === id; })[0] || { role: "engineer", active: true };
+    var ov = document.createElement("div");
+    ov.className = "ov";
+    ov.innerHTML = '<div class="ocard">' +
+      '<div class="ohead"><b>' + (id ? 'تعديل حساب' : 'حساب مهندس جديد') + '</b><button type="button" class="x" data-close="1">✕</button></div>' +
+      '<div class="obody">' +
+        '<label class="olabel">الاسم</label><input id="sName" value="' + esc(m.name || "") + '" placeholder="مثال: كريم">' +
+        '<label class="olabel">إيميل جوجل بتاعه</label><input id="sEmail" dir="ltr" value="' + esc(m.email || (id && id.indexOf("@") > 0 ? id : "")) + '" placeholder="engineer@gmail.com">' +
+        '<label class="olabel">الدور</label><select id="sRole"><option value="engineer"' + (m.role === "engineer" ? " selected" : "") + '>مهندس (فرع واحد)</option>' +
+        '<option value="admin"' + (m.role === "admin" ? " selected" : "") + '>إدارة (كل الفروع)</option></select>' +
+        '<label class="olabel">الفرع (للمهندس)</label><select id="sBranch"><option value="">— كل الفروع —</option>' +
+        BRANCHES_LIST.map(function(b){ return '<option value="' + b.id + '"' + (m.branchId === b.id ? " selected" : "") + '>' + esc(b.name) + '</option>'; }).join("") + '</select>' +
+        '<p class="parts-note">المهندس بيدخل بإيميله، وبيشوف حجوزات وأوامر فرعه بس. ده متطبّق في قواعد Firestore، مش في الشاشة.</p>' +
+      '</div>' +
+      '<div class="ofoot"><button type="button" class="ok" id="saveStaff">حفظ</button></div>' +
+    '</div>';
+    document.body.appendChild(ov);
+    ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
+    ov.querySelector("#saveStaff").addEventListener("click", function(){
+      var email = String(ov.querySelector("#sEmail").value || "").trim().toLowerCase();
+      var name = String(ov.querySelector("#sName").value || "").trim();
+      var role = ov.querySelector("#sRole").value;
+      var bid = ov.querySelector("#sBranch").value;
+      if (!email || email.indexOf("@") < 0) { alert("اكتب إيميل جوجل صحيح."); return; }
+      if (role === "engineer" && !bid) { alert("المهندس لازم يكون له فرع واحد."); return; }
+      var bname = (BRANCHES_LIST.filter(function(b){ return b.id === bid; })[0] || {}).name || "";
+      var fields = {
+        name: { stringValue: name }, email: { stringValue: email }, role: { stringValue: role },
+        branchId: { stringValue: bid }, branchName: { stringValue: bname }, active: { booleanValue: true }
+      };
+      var mask = ["name","email","role","branchId","branchName","active"].map(function(k){ return "updateMask.fieldPaths=" + k; }).join("&");
+      fetch(BASE + "/staff/" + encodeURIComponent(email) + "?key=" + CFG.apiKey + "&" + mask, {
+        method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify({ fields: fields })
+      }).then(function(r){ if(!r.ok) throw new Error("staff " + r.status); ov.remove(); return loadStaff(); })
+        .then(renderTeam)
+        .catch(function(e){ alert(errText(e, "تعذر حفظ حساب الفريق")); });
+    });
+  }
+  /* تكليف مهندس: بيتكتب في مستند خاص تحت أمر الشغل، والعميل مابيقدرش يقراه */
+  function openAssign(id){
+    var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
+    var engineers = staff.filter(function(x){ return x.role === "engineer" && x.active !== false; });
+    if (!engineers.length) { alert("مفيش حسابات مهندسين. اعمل حساب من تبويب «الفريق» الأول."); return; }
+    var ov = document.createElement("div");
+    ov.className = "ov";
+    ov.innerHTML = '<div class="ocard"><div class="ohead"><b>تكليف مهندس</b><button type="button" class="x" data-close="1">✕</button></div>' +
+      '<div class="obody">' +
+        '<p class="parts-note">التكليف بيانات داخلية: العميل مايشوفهاش، والمهندس يشوفها في أمره.</p>' +
+        engineers.map(function(e){
+          return '<div class="erow nrow"><span style="flex:1">' + esc(e.name || e.email) + ' · ' + esc(e.branchName || "") + '</span>' +
+            '<button type="button" class="ok" data-assign="' + esc(e.email) + '" style="width:auto;padding:6px 14px">تكليف</button></div>';
+        }).join("") +
+        (o.assignment ? '<p class="parts-note">مكلف حالياً: ' + esc(o.assignment.engineerName || o.assignment.engineerEmail) + ' · ' + ts(o.assignment.assignedAtMs) + '</p>' : '') +
+      '</div></div>';
+    document.body.appendChild(ov);
+    ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
+    ov.querySelectorAll("[data-assign]").forEach(function(b){
+      b.addEventListener("click", function(){
+        var email = b.getAttribute("data-assign");
+        var e = engineers.filter(function(x){ return x.email === email; })[0];
+        var fields = {
+          engineerEmail: { stringValue: e.email }, engineerName: { stringValue: e.name || e.email },
+          branchId: { stringValue: e.branchId || "" }, assignedAtMs: { integerValue: String(Date.now()) },
+          by: { stringValue: staffEmail || "" }
+        };
+        var mask = ["engineerEmail","engineerName","branchId","assignedAtMs","by"].map(function(k){ return "updateMask.fieldPaths=" + k; }).join("&");
+        fetch(BASE + "/work_orders/" + encodeURIComponent(id) + "/private/assignment?key=" + CFG.apiKey + "&" + mask, {
+          method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+          body: JSON.stringify({ fields: fields })
+        }).then(function(r){ if(!r.ok) throw new Error("assign " + r.status); ov.remove(); return loadWorkOrders(); })
+          .then(render)
+          .catch(function(err){ alert(errText(err, "تعذر التكليف")); });
+      });
+    });
+  }
+
   function render(){
     var list = $("list");
     if (filter === "workorders"){ renderOrders(); return; }
@@ -660,6 +782,7 @@
         '<div class="phone">' + esc(o.customerName || "") + (o.phone ? ' · <a href="tel:'+esc(o.phone)+'" style="color:inherit">'+esc(o.phone)+'</a>' : '') + '</div></div>' +
         '<span class="chip ' + (closed ? "accepted" : "new") + '">' + (closed ? "مغلق" : "مفتوح") + '</span></div>' +
         (dropoffFlags(o) ? '<div style="margin-top:6px"><span class="chip declined">عميل طلب اتصال (' + dropoffFlags(o) + ')</span></div>' : '') +
+        (o.assignment ? '<div style="margin-top:6px;font-size:12px;color:#475569">المهندس المكلف: ' + esc(o.assignment.engineerName || o.assignment.engineerEmail) + ' · ' + ts(o.assignment.assignedAtMs) + '</div>' : '') +
         '<div class="meta"><div>' + esc(o.vehicle || "—") + ' · ' + esc(o.branchName || "—") + '</div>' +
         '<div>' + esc(o.typeLabel || "—") + (o.slot ? ' · استلام العربية ' + esc(o.slot) : '') + (o.km ? ' · ' + esc(o.km) + ' كم' : '') + '</div>' +
         '<div>المرحلة الحالية: <b>' + esc(last ? stageLabel(last.stage) : "—") + '</b>' + (last ? ' · ' + esc(last.by||"") : '') + '</div>' +
@@ -723,6 +846,7 @@
           (!closed && next ? '<button class="ok" data-act="advance" data-id="' + o.id + '" data-stage="' + next[0] + '">' + esc(next[1]) + '</button>' : '') +
           '<button class="alt" data-act="setno" data-id="' + o.id + '">' + (o.orderNo ? 'تغيير رقم أمر الشغل' : 'إدخال رقم أمر الشغل') + '</button>' +
           '<button class="alt" data-act="carhistory" data-id="' + o.id + '">سجل العربية</button>' +
+          '<button class="alt" data-act="assign" data-id="' + o.id + '">' + (o.assignment ? 'تغيير المهندس' : 'تكليف مهندس') + '</button>' +
           (!closed ? '<button class="alt" data-act="dropoff" data-id="' + o.id + '">ملاحظات الاستلام</button>' : '') +
           (!closed ? '<button class="alt" data-act="estimate" data-id="' + o.id + '">ملاحظات الفحص والمقايسة</button>' : '') +
           (!closed ? '<button class="alt" data-act="close" data-id="' + o.id + '">إغلاق واعتماد</button>' : '') +
@@ -785,6 +909,7 @@
       vehicle: { stringValue: r.vehicle || "" },
       vehicleId: { stringValue: r.vehicleId || "" },
       branchName: { stringValue: r.branch || "" },
+      branchId: { stringValue: r.branchId || "" },
       typeLabel: { stringValue: r.service || "" },
       date: { stringValue: r.date || "" },
       /* المواعيد وأوقات التسليم بتيجي من الحجز، مش بتتكتب تاني */
@@ -1071,6 +1196,7 @@
     var b = e.target.closest("button[data-filter]"); if(!b) return;
     filter = b.getAttribute("data-filter");
     Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function(x){ x.setAttribute("aria-pressed", String(x === b)); });
+    if (filter === "team") { loadStaff().then(renderTeam).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل الفريق: ' + esc(errText(err, "")) + '</div>'; }); return; }
     if (filter === "posts") { loadPosts().then(renderPosts).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل المنشورات: ' + esc(errText(err, "")) + '</div>'; }); return; }
     if (filter === "workorders") { loadWorkOrders().then(render).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل أوامر الشغل: ' + esc(err.message) + '</div>'; }); return; }
     render();
@@ -1081,6 +1207,8 @@
     var id = b.getAttribute("data-id"), act = b.getAttribute("data-act");
     if (act === "carhistory"){ openCarHistory(id); return; }
     if (act === "dropoff"){ openDropoffEditor(id); return; }
+    if (act === "editstaff"){ openStaffEditor(id); return; }
+    if (act === "assign"){ openAssign(id); return; }
     if (act === "editpost"){ openPostEditor(id); return; }
     if (act === "togglepost"){
       var p = posts.filter(function(x){ return x.id === id; })[0];
