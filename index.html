@@ -873,20 +873,49 @@
     });
   }
 
+  var OVERRIDES = {};
+  function loadOverrides(){
+    return fetch(BASE + "/schedule_overrides?key=" + CFG.apiKey + "&pageSize=300", { headers: { Authorization: "Bearer " + token } })
+      .then(function(r){ if(!r.ok) throw new Error("ov " + r.status); return r.json(); })
+      .then(function(j){
+        OVERRIDES = {};
+        ((j.documents)||[]).forEach(function(d){
+          var f=d.fields||{};
+          var o={ brand: val(f.brand), model: val(f.model), km: val(f.km), lp: val(f.lp), lc: val(f.lc), pl: val(f.pl),
+                  items: ((f.items && f.items.arrayValue && f.items.arrayValue.values)||[]).map(function(v){
+                    var m=(v.mapValue&&v.mapValue.fields)||{}; return { n: val(m.n), p: val(m.p) };
+                  }) };
+          o.key = scheduleKey(o.brand, o.model, o.km);
+          OVERRIDES[o.key]=o;
+        });
+        return OVERRIDES;
+      });
+  }
+  function rowsForSearch(q){
+    var seen = {}, out = [];
+    CATALOGUE.forEach(function(r){ var k=scheduleKey(r.b,r.m,r.k); seen[k]=1;
+      var o=OVERRIDES[k];
+      out.push(o ? { b:r.b, m:r.m, k:r.k, i:(o.items&&o.items.length?o.items:r.i), lp:o.lp, lc:o.lc, pl:o.pl, edited:true } : r);
+    });
+    Object.keys(OVERRIDES).forEach(function(k){
+      if (seen[k]) return;
+      var o=OVERRIDES[k];
+      out.push({ b:o.brand, m:o.model, k:o.km, i:o.items, lp:o.lp, lc:o.lc, pl:o.pl, added:true });
+    });
+    if (!q) return [];
+    var qq = q.toLowerCase();
+    return out.filter(function(r){ return (r.b+" "+r.m+" "+r.k).toLowerCase().indexOf(qq)>=0; }).slice(0,40);
+  }
   function renderPrices(){
     var q = (window.__priceQuery || "").trim();
-    var rows = CATALOGUE.filter(function(r){
-      if (!q) return false;
-      var hay = (r.b + " " + r.m + " " + r.k).toLowerCase();
-      return hay.indexOf(q.toLowerCase()) >= 0;
-    }).slice(0, 40);
+    var rows = rowsForSearch(q);
     $("list").innerHTML = '<div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn" id="newModelBtn" style="width:auto;padding:8px 16px">+ موديل جديد</button></div>' +
       '<div class="card"><div class="field"><label>دوّر بالموديل أو الماركة أو الكيلومترات</label>' +
       '<input id="priceSearch" value="' + esc(q) + '" placeholder="مثال: سيراتو 130000"></div>' +
       '<p class="hint" style="margin:6px 0 0">' + (CATALOGUE.length ? ('الجدول فيه ' + CATALOGUE.length + ' صف.') : 'الجدول مش محمّل في اللوحة.') + '</p></div>' +
       (rows.length ? rows.map(function(r, idx){
         var key = scheduleKey(r.b, r.m, r.k);
-        return '<div class="card"><div class="name">' + esc(r.b) + ' · ' + esc(r.m) + ' · ' + Number(r.k).toLocaleString("en-US") + ' كم</div>' +
+        return '<div class="card"><div class="name">' + esc(r.b) + ' · ' + esc(r.m) + ' · ' + Number(r.k).toLocaleString("en-US") + ' كم' + (r.added ? ' <span class="chip">مضاف من اللوحة</span>' : (r.edited ? ' <span class="chip accepted">معدّل</span>' : '')) + '</div>' +
           (r.i||[]).map(function(it, i){
             return '<div class="part"><span>' + esc(it.n) + '</span><input class="price" data-pi="' + idx + '" data-i="' + i + '" inputmode="decimal" value="' + esc(it.p||"") + '"></div>';
           }).join("") +
@@ -1465,7 +1494,7 @@
     filter = b.getAttribute("data-filter");
     Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function(x){ x.setAttribute("aria-pressed", String(x === b)); });
     if (filter === "services") { loadServices().then(renderServices).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل الخدمات: ' + esc(errText(err, "")) + '</div>'; }); return; }
-    if (filter === "prices") { renderPrices(); return; }
+    if (filter === "prices") { loadOverrides().then(function(){ renderPrices(); }).catch(function(err){ renderPrices(); alert(errText(err, "تعذر تحميل التعديلات")); }); return; }
     if (filter === "team") { loadStaff().then(renderTeam).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل الفريق: ' + esc(errText(err, "")) + '</div>'; }); return; }
     if (filter === "posts") { loadPosts().then(renderPosts).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل المنشورات: ' + esc(errText(err, "")) + '</div>'; }); return; }
     if (filter === "workorders") { loadWorkOrders().then(render).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل أوامر الشغل: ' + esc(err.message) + '</div>'; }); return; }
