@@ -2013,7 +2013,10 @@
   function engineerChrome(){
     var h1 = document.querySelector("header h1"), sub = document.querySelector("header .sub");
     if (h1) h1.textContent = "شاشة المهندس";
-    if (sub) sub.textContent = "راشد جروب · " + (ME.branchName || "بدون فرع");
+    if (sub) {
+      var bn = ME.branchName || ((BRANCHES_LIST.filter(function(b){ return b.id === ME.branchId; })[0] || {}).name || "");
+      sub.textContent = "راشد جروب · " + (bn || "بدون فرع");
+    }
     $("tabs").innerHTML = '<button data-filter="queue" aria-pressed="true">حجوزات فرعي</button>' +
       '<button data-filter="workorders" aria-pressed="false">شغلي</button>';
     filter = "queue";
