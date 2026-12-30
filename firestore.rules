@@ -34,6 +34,13 @@ service cloud.firestore {
       return !isEngineer() || data.branchId == staffDoc().branchId;
     }
 
+    // استلام الحجز: أول واحد يكتب claimedBy هو صاحبه، ومحدش يغيّره بعد كده (غير الإدارة).
+    // الإدارة مسموح لها تغيّر المهندس لو احتاجت.
+    function claimFirst() {
+      return !('claimedBy' in resource.data)
+             || request.resource.data.claimedBy == resource.data.claimedBy;
+    }
+
     // A decision is final once it is written. Any decision map may only gain keys:
     // an existing key can never be removed or changed, so nobody can flip a decision.
     // Re-sending the identical map changes nothing and is allowed.
@@ -71,10 +78,18 @@ service cloud.firestore {
       allow read: if (isStaff() && branchOk(resource.data))
                   || (request.auth != null
                       && resource.data.customerUid == request.auth.uid);
-      allow create, delete: if isStaff()
-                    && (!isEngineer() || request.resource.data.branchId == staffDoc().branchId);
+      /* أمر الشغل: المهندس أو الإدارة بيفتحوه، والفرع لازم يطابق (الإدارة مش مقيدة بفرع).
+         على الحذف مفيش request.resource، فالمقارنة بتبقى على المستند المحفوظ — قبل كده
+         كانت بتقارن request.resource، فحذف المهندس كان بيترفض دايمًا. */
+      allow create: if isStaff()
+                    && branchOk(request.resource.data)
+                    && (!('claimedBy' in request.resource.data)
+                        || isAdmin()
+                        || request.resource.data.claimedBy == request.auth.token.email);
+      allow delete: if isStaff()
+                    && (!isEngineer() || resource.data.branchId == staffDoc().branchId);
       // A signed-in customer may write one thing only: his decision on the estimate.
-      allow update: if (isStaff() && branchOk(resource.data))
+      allow update: if (isStaff() && branchOk(resource.data) && (isAdmin() || claimFirst()))
                     || (request.auth != null
                         && resource.data.customerUid == request.auth.uid
                         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['customerDecision','lineDecisions','noteDecisions','dropoffDecisions','consumableDecisions'])
