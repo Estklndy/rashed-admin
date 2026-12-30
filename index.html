@@ -237,8 +237,13 @@
       orderBy: [{ field: { fieldPath: "createdAtMs" }, direction: "DESCENDING" }],
       limit: 100
     }};
+    /* المهندس: الاستعلام لازم يكون محصور على فرعه. القواعد بتتحقق من الفلتر نفسه،
+       فاستعلام من غير فلتر بيرجع 403 — ولو مااتعاملناش معاه بيبان كأن مفيش حجوزات. */
+    if (isEngineer() && ME.branchId) {
+      body.structuredQuery.where = { fieldFilter: { field: { fieldPath: "branchId" }, op: "EQUAL", value: { stringValue: ME.branchId } } };
+    }
     return fetch(BASE + ":runQuery", { method:"POST", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token }, body: JSON.stringify(body) })
-      .then(function(r){ return r.json(); })
+      .then(function(r){ if (!r.ok) return r.text().then(function(t){ throw new Error("bookings " + r.status + " " + String(t).slice(0,140)); }); return r.json(); })
       .then(function(items){
         rows = (Array.isArray(items)?items:[]).filter(function(x){ return x.document; }).map(function(x){
           var d = x.document, f = d.fields || {};
@@ -295,8 +300,12 @@
   function loadWorkOrders(){
     var body = { structuredQuery: { from: [{ collectionId: "work_orders" }],
       orderBy: [{ field: { fieldPath: "createdAtMs" }, direction: "DESCENDING" }], limit: 100 }};
+    /* نفس السبب: من غير فلتر الفرع المهندس بياخد 403، مش قايمة فاضية. */
+    if (isEngineer() && ME.branchId) {
+      body.structuredQuery.where = { fieldFilter: { field: { fieldPath: "branchId" }, op: "EQUAL", value: { stringValue: ME.branchId } } };
+    }
     return fetch(BASE + ":runQuery", { method:"POST", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token }, body: JSON.stringify(body) })
-      .then(function(r){ return r.json(); })
+      .then(function(r){ if (!r.ok) return r.text().then(function(t){ throw new Error("orders " + r.status + " " + String(t).slice(0,140)); }); return r.json(); })
       .then(function(items){
         orders = (Array.isArray(items)?items:[]).filter(function(x){ return x.document; }).map(function(x){
           var d=x.document, f=d.fields||{}, st=(f.stages&&f.stages.arrayValue&&f.stages.arrayValue.values)||[];
