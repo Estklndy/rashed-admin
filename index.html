@@ -241,6 +241,7 @@
        فاستعلام من غير فلتر بيرجع 403 — ولو مااتعاملناش معاه بيبان كأن مفيش حجوزات. */
     if (isEngineer() && ME.branchId) {
       body.structuredQuery.where = { fieldFilter: { field: { fieldPath: "branchId" }, op: "EQUAL", value: { stringValue: ME.branchId } } };
+      delete body.structuredQuery.orderBy;
     }
     return fetch(BASE + ":runQuery", { method:"POST", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token }, body: JSON.stringify(body) })
       .then(function(r){ if (!r.ok) return r.text().then(function(t){ throw new Error("bookings " + r.status + " " + String(t).slice(0,140)); }); return r.json(); })
@@ -275,6 +276,7 @@
                      return { name: val(m.name), unit: val(m.unit) || "وحدة" };
                    }).filter(function(p){ return !!p.name; }) };
         });
+        rows.sort(function(a,b){ return (Number(b.createdAtMs)||0) - (Number(a.createdAtMs)||0); });
       });
   }
 
@@ -303,6 +305,7 @@
     /* نفس السبب: من غير فلتر الفرع المهندس بياخد 403، مش قايمة فاضية. */
     if (isEngineer() && ME.branchId) {
       body.structuredQuery.where = { fieldFilter: { field: { fieldPath: "branchId" }, op: "EQUAL", value: { stringValue: ME.branchId } } };
+      delete body.structuredQuery.orderBy;
     }
     return fetch(BASE + ":runQuery", { method:"POST", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token }, body: JSON.stringify(body) })
       .then(function(r){ if (!r.ok) return r.text().then(function(t){ throw new Error("orders " + r.status + " " + String(t).slice(0,140)); }); return r.json(); })
@@ -387,6 +390,7 @@
             }).filter(function(x){ return !!x.name; }),
             stages: st.map(function(v){ var g=(v.mapValue&&v.mapValue.fields)||{}; return { stage: val(g.stage), atMs: val(g.atMs), by: val(g.by) }; }) };
         });
+        orders.sort(function(a,b){ return (Number(b.createdAtMs)||0) - (Number(a.createdAtMs)||0); });
         return Promise.all(orders.map(function(o){
           return fetch(BASE + "/work_orders/" + encodeURIComponent(o.id) + "/audit?pageSize=200&key=" + CFG.apiKey, { headers: { Authorization: "Bearer " + token } })
             .then(function(r){ return r.ok ? r.json() : { documents: [] }; })
