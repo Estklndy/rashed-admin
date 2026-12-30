@@ -148,7 +148,11 @@
   }
   var BASE = "https://firestore.googleapis.com/v1/projects/" + CFG.projectId + "/databases/" + encodeURIComponent(CFG.databaseId) + "/documents";
   var AUTH = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + CFG.apiKey;
-  var token = null, rows = [], filter = "new", orders = [], staffEmail = "";
+  var token = null, tokenAt = 0, refreshToken = null, rows = [], filter = "new", orders = [], staffEmail = "";
+  /* مين داخل: الدور والفرع من مستند الفريق. المهندس بيشوف شاشة المهندس،
+     والإدارة بتشوف اللوحة زي ما هي. */
+  var ME = { uid: "", email: "", role: "admin", branchId: "", branchName: "", name: "" };
+  function isEngineer(){ return ME.role === "engineer"; }
 
   /* مراحل أمر الشغل — نفس ترتيب التطبيق */
   var STAGES = [
@@ -183,6 +187,50 @@
       .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error((j.error&&j.error.message)||"sign-in failed"); return j; }); });
   }
 
+  /* مستند الفريق ممكن يكون متسجل بالـ uid أو بالإيميل — بنجرب الاتنين. */
+  function loadMe(){
+    var keys = [];
+    if (ME.email) keys.push(ME.email);
+    if (ME.uid) keys.push(ME.uid);
+    var tryNext = function(i){
+      if (i >= keys.length) return Promise.resolve(null);
+      return fetch(BASE + "/staff/" + encodeURIComponent(keys[i]) + "?key=" + CFG.apiKey, { headers: { Authorization: "Bearer " + token } })
+        .then(function(r){ return r.ok ? r.json() : null; })
+        .then(function(d){
+          if (!d || !d.fields) return tryNext(i + 1);
+          var f = d.fields;
+          ME.role = val(f.role) || "admin";
+          ME.branchId = val(f.branchId) || "";
+          ME.branchName = val(f.branchName) || "";
+          ME.name = val(f.name) || "";
+          return ME;
+        })
+        .catch(function(){ return tryNext(i + 1); });
+    };
+    return tryNext(0);
+  }
+
+  /* الجلسة ساعة واحدة. بنجددها بالتوكن الاحتياطي قبل ما تقع، عشان الشاشة
+     اللي مفتوحة طول اليوم عند المهندس ما تقعش في نص الشغل. */
+  function refreshSession(){
+    if (!refreshToken) return Promise.reject(new Error("SESSION"));
+    return fetch("https://securetoken.googleapis.com/v1/token?key=" + CFG.apiKey, {
+      method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "grant_type=refresh_token&refresh_token=" + encodeURIComponent(refreshToken)
+    }).then(function(r){ return r.json().then(function(j){
+      if (!r.ok || !j.id_token) throw new Error("SESSION");
+      token = j.id_token; tokenAt = Date.now(); refreshToken = j.refresh_token || refreshToken;
+      sessionStorage.setItem("rg_admin_token", token);
+      sessionStorage.setItem("rg_admin_refresh", refreshToken);
+      sessionStorage.setItem("rg_admin_at", String(tokenAt));
+      return token;
+    }); });
+  }
+  function ensureToken(){
+    if (token && (Date.now() - tokenAt) < 45 * 60000) return Promise.resolve(token);
+    return refreshSession();
+  }
+
   function loadBookings(){
     var body = { structuredQuery: {
       from: [{ collectionId: "bookings" }],
@@ -202,6 +250,14 @@
                    date: val(f.date), time: val(f.time) || val(f.slot), notes: val(f.notes),
                    status: val(f.status)||"new", createdAtMs: val(f.createdAtMs), code: val(f.code),
                    uid: val(f.uid), vehicleId: val(f.vehicleId),
+                   branchId: val(f.branchId), parts: val(f.parts),
+                   maintenanceIntervalKm: val(f.maintenanceIntervalKm),
+                   maintenanceItems: ((f.maintenanceItems && f.maintenanceItems.arrayValue && f.maintenanceItems.arrayValue.values) || []).map(function(v){
+                     var g = (v.mapValue && v.mapValue.fields) || {};
+                     return { name: val(g.name), intervalKm: val(g.intervalKm) };
+                   }).filter(function(x){ return !!x.name; }),
+                   claimedBy: val(f.claimedBy), claimedByName: val(f.claimedByName),
+                   claimedAtMs: Number(val(f.claimedAtMs)) || 0,
                    slotAtMs: Number(val(f.slotAtMs)) || 0,
                    brand: val(f.brand), model: val(f.model), catalogModel: val(f.catalogModel),
                    vehicleYear: val(f.vehicleYear), km: val(f.km), notes2: val(f.notes),
@@ -248,6 +304,14 @@
             phone: val(f.phone), vehicle: val(f.vehicle), branchName: val(f.branchName), typeLabel: val(f.typeLabel),
             status: val(f.status)||"open", arrivedAtMs: Number(val(f.arrivedAtMs))||0, closedAtMs: val(f.closedAtMs), createdAtMs: val(f.createdAtMs), waitingFor: val(f.waitingFor),
             inspectionNotes: val(f.inspectionNotes),
+            bookingId: val(f.bookingId), bookingCode: val(f.bookingCode), branchId: val(f.branchId),
+            complaint: val(f.complaint), parts: val(f.parts), date: val(f.date), slot: val(f.slot),
+            claimedBy: val(f.claimedBy), claimedByName: val(f.claimedByName),
+            claimedAtMs: Number(val(f.claimedAtMs)) || 0,
+            maintenanceItems: ((f.maintenanceItems && f.maintenanceItems.arrayValue && f.maintenanceItems.arrayValue.values) || []).map(function(v){
+              var g = (v.mapValue && v.mapValue.fields) || {};
+              return { name: val(g.name), intervalKm: val(g.intervalKm) };
+            }).filter(function(x){ return !!x.name; }),
             estimateAtMs: val(f.estimateAtMs), estimateBy: val(f.estimateBy),
             estimate: ((f.estimate&&f.estimate.arrayValue&&f.estimate.arrayValue.values)||[]).map(function(v){
               var g=(v.mapValue&&v.mapValue.fields)||{};
@@ -1018,6 +1082,7 @@
 
   function render(){
     var list = $("list");
+    if (filter === "queue"){ renderQueue(); return; }
     if (filter === "workorders"){ renderOrders(); return; }
     var shown = filter === "all" ? rows : rows.filter(function(r){ return r.status === filter; });
     if (!shown.length){ list.innerHTML = '<div class="empty">مفيش حجوزات في القسم ده.</div>'; return; }
@@ -1030,7 +1095,9 @@
         '<span class="chip ' + esc(r.status) + '">' + esc(chip) + '</span></div>' +
         '<div class="meta">' +
           '<div>' + esc(r.vehicle || "—") + (r.chassis ? ' · شاسيه ' + esc(r.chassis) : "") + '</div>' +
-          '<div>' + esc(r.service || "—") + ' · ' + (String(r.branch||"").indexOf("فرع") === 0 ? esc(r.branch) : 'فرع ' + esc(r.branch || "—")) + '</div>' +
+          '<div>' + esc(r.service || "—") + ' · ' + (String(r.branch||"").indexOf("فرع") === 0 ? esc(r.branch) : 'فرع ' + esc(r.branch || "—")) +
+            (!r.branchId ? ' <span class="chip new">بدون فرع — المهندس مش هيشوفه</span>' : '') + '</div>' +
+          (r.claimedBy ? '<div style="color:#166534">مستلم: ' + esc(r.claimedByName || r.claimedBy) + (r.claimedAtMs ? ' · ' + ts(r.claimedAtMs) : '') + '</div>' : '') +
           '<div>' + esc(fmtDate(r.date)) + (r.time ? ' · ' + esc(r.time) : "") + ' · ' + ago(r.createdAtMs) + '</div>' +
           (r.notes ? '<div>ملاحظات: ' + esc(r.notes) + '</div>' : "") +
         '</div>' +
@@ -1056,7 +1123,8 @@
         '<div class="actions">' +
           (((r.status === "new" || r.status === "accepted" || r.status === "rescheduled") && r.slotAtMs && Date.now() > r.slotAtMs + (r.graceMinutes || 30) * 60000)
             ? '<button class="no" data-act="noshow" data-id="' + r.id + '">لم يحضر — لاغي</button>' : '') +
-          (r.status === "accepted" ? '<button class="ok" data-act="create_order" data-id="' + r.id + '">إنشاء أمر شغل</button>' : '') +
+          (r.status === "accepted" && !orderForBookingId(r.id) ? '<button class="ok" data-act="create_order" data-id="' + r.id + '">إنشاء أمر شغل</button>' : '') +
+          (!r.branchId ? '<button class="alt" data-act="setbbranch" data-id="' + r.id + '">ضبط الفرع</button>' : '') +
           '<button class="ok" data-act="accepted" data-id="' + r.id + '">قبول</button>' +
           '<button class="alt" data-act="rescheduled" data-id="' + r.id + '">ميعاد بديل</button>' +
           '<button class="no" data-act="declined" data-id="' + r.id + '">رفض</button>' +
@@ -1067,10 +1135,175 @@
     }).join("");
   }
 
+  /* ---------------- شاشة المهندس ----------------
+     قايمة الفرع = كل حجز اتحط على فرع المهندس ولسه مفيش له أمر شغل.
+     الاستلام = إنشاء أمر الشغل برقم مستند = رقم الحجز. السيرفر بيرفض التاني
+     بـ ALREADY_EXISTS، فمستحيل يبقى فيه استلامين لنفس الحجز. الملكية هي نفسها
+     claimedBy اللي التطبيق بيستخدمه — مش موديل تاني. */
+  function orderForBookingId(bookingId){
+    return orders.filter(function(o){ return o.bookingId === bookingId; })[0] || null;
+  }
+  function takenByBooking(){
+    var m = {};
+    orders.forEach(function(o){ if (o.bookingId && !m[o.bookingId]) m[o.bookingId] = o; });
+    return m;
+  }
+  function openQueueRows(){
+    var taken = takenByBooking();
+    var dead = { declined:1, no_show:1, noshow:1, cancelled:1, canceled:1 };
+    return rows.filter(function(r){
+      if (r.branchId !== ME.branchId) return false;
+      if (dead[r.status]) return false;
+      return !taken[r.id];
+    }).sort(function(a,b){ return (Number(b.createdAtMs)||0) - (Number(a.createdAtMs)||0); });
+  }
+  function waLink(phone){
+    var d = String(phone || "").replace(/[^0-9]/g, "");
+    if (d.charAt(0) === "0") d = "20" + d.slice(1);
+    return "https://wa.me/" + d;
+  }
+  function queueCard(r){
+    var car = [r.brand, r.model].filter(Boolean).join(" ") || r.vehicle || "—";
+    var facts = [];
+    if (r.vehicleYear) facts.push("موديل " + r.vehicleYear);
+    if (r.chassis) facts.push("شاسيه " + r.chassis);
+    if (r.km) facts.push(r.km + " كم");
+    var maint = (r.maintenanceItems || []).map(function(m){ return m.name + (m.intervalKm ? " (كل " + m.intervalKm + " كم)" : ""); });
+    return '<div class="card">' +
+      '<div class="row"><div><div class="name">' + esc(r.name || "بدون اسم") + '</div>' +
+      '<div class="phone"><a href="tel:' + esc(r.phone) + '" style="color:inherit">' + esc(r.phone) + '</a></div></div>' +
+      '<span class="chip new">' + esc(r.code || "حجز") + '</span></div>' +
+      '<div class="meta">' +
+        '<div><b>' + esc(car) + '</b>' + (facts.length ? ' · ' + esc(facts.join(" · ")) : '') + '</div>' +
+        '<div>' + esc(r.service || "—") + ' · ' + esc(fmtDate(r.date)) + (r.time ? ' · ' + esc(r.time) : "") + '</div>' +
+        '<div>' + esc(r.branchName || r.branch || ME.branchName) + ' · ' + ago(r.createdAtMs) + '</div>' +
+        (r.notes ? '<div>شكوى العميل: ' + esc(r.notes) + '</div>' : "") +
+        (r.parts ? '<div>قطع مطلوبة: ' + esc(r.parts) + '</div>' : "") +
+      '</div>' +
+      (maint.length ? '<div class="parts"><div class="parts-h">بنود الصيانة المطلوبة</div>' +
+        maint.map(function(t){ return '<div class="part"><span>' + esc(t) + '</span></div>'; }).join("") + '</div>' : "") +
+      ((r.consumables && r.consumables.length) ? '<div class="parts"><div class="parts-h">مستهلكات طلبها العميل (' + r.consumables.length + ')</div>' +
+        r.consumables.map(function(p){
+          return '<div class="part"><span>' + esc(p.name) + ((p.raw && p.raw !== p.name) ? '<div style="font-size:11px;color:#64748b">في القايمة: ' + esc(p.raw) + '</div>' : "") + '</span><em>' + esc(p.unit) + '</em></div>';
+        }).join("") + '</div>' : "") +
+      '<div class="actions">' +
+        '<button class="ok" data-act="claim" data-id="' + esc(r.id) + '">استلم الحجز</button>' +
+        (r.phone ? '<a class="btn" style="width:auto;padding:11px 14px;text-decoration:none;text-align:center;font-size:13.5px" href="' + esc(waLink(r.phone)) + '" target="_blank" rel="noopener">واتساب</a>' : "") +
+      '</div>' +
+      '<div class="history">لما تستلمه بيختفي من قوايم باقي مهندسين الفرع.</div>' +
+    '</div>';
+  }
+  function renderQueue(){
+    var list = $("list");
+    if (!ME.branchId){
+      list.innerHTML = '<div class="empty"><b>حسابك مش مربوط بفرع</b>الإدارة لازم تحدد فرعك في تبويب «الفريق». لحد ما يحصل ده مفيش حجوزات هتظهر.</div>';
+      return;
+    }
+    var open = openQueueRows();
+    if (!open.length){
+      list.innerHTML = '<div class="empty"><b>مفيش حجوزات جديدة في ' + esc(ME.branchName || "فرعك") + '</b>أي حجز جديد يتحدد على فرعك بيظهر هنا لوحده.</div>';
+      return;
+    }
+    list.innerHTML = open.map(queueCard).join("");
+  }
+  /* الاستلام: إنشاء أمر الشغل برقم مستند = رقم الحجز. لو اتنين ضغطوا في نفس
+     اللحظة، واحد بس بياخد 200 والتاني 409. */
+  function claimBooking(bookingId){
+    var r = rows.filter(function(x){ return x.id === bookingId; })[0];
+    if (!r) return Promise.reject(new Error("الحجز مش موجود — حدّث القايمة"));
+    var now = Date.now();
+    var fields = {
+      orderNo: { stringValue: "" },
+      bookingId: { stringValue: r.id },
+      bookingCode: { stringValue: r.code || "" },
+      customerUid: { stringValue: r.uid || "" },
+      customerName: { stringValue: r.name || "" },
+      phone: { stringValue: r.phone || "" },
+      vehicle: { stringValue: r.vehicle || "" },
+      vehicleId: { stringValue: r.vehicleId || "" },
+      branchName: { stringValue: r.branchName || r.branch || ME.branchName || "" },
+      branchId: { stringValue: r.branchId || ME.branchId || "" },
+      typeLabel: { stringValue: r.service || "" },
+      date: { stringValue: r.date || "" },
+      slot: { stringValue: r.time || "" },
+      slotAtMs: { integerValue: String(r.slotAtMs || 0) },
+      graceMinutes: { integerValue: String(r.graceMinutes || 30) },
+      closeHour: { integerValue: "18" },
+      brand: { stringValue: r.brand || "" },
+      model: { stringValue: r.model || "" },
+      catalogModel: { stringValue: r.catalogModel || "" },
+      vehicleYear: { stringValue: r.vehicleYear || "" },
+      vehiclePlate: { stringValue: r.chassis || "" },
+      chassis: { stringValue: r.chassis || "" },
+      km: { stringValue: r.km || "" },
+      complaint: { stringValue: r.notes || "" },
+      parts: { stringValue: r.parts || "" },
+      maintenanceItems: arr((r.maintenanceItems || []).map(function(m){ return { name: { stringValue: m.name || "" }, intervalKm: { stringValue: String(m.intervalKm || "") } }; })),
+      maintenanceIntervalKm: { stringValue: String(r.maintenanceIntervalKm || "") },
+      status: { stringValue: "open" },
+      approved: { booleanValue: false },
+      createdAtMs: { integerValue: String(now) },
+      claimedBy: { stringValue: ME.email },
+      claimedByName: { stringValue: ME.name || ME.email },
+      claimedAtMs: { integerValue: String(now) },
+      consumables: arr((r.consumables || []).map(function(p){ return { name: { stringValue: p.name }, unit: { stringValue: p.unit }, raw: { stringValue: p.raw || "" }, needsQuote: { booleanValue: true } }; })),
+      stages: arr([{ stage: { stringValue: "new" }, atMs: { integerValue: String(now) } }])
+    };
+    return fetch(BASE + "/work_orders?key=" + CFG.apiKey + "&documentId=" + encodeURIComponent(r.id), {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({ fields: fields })
+    }).then(function(res){
+      if (res.status === 409) { var e = new Error("taken"); e.taken = true; throw e; }
+      if (!res.ok) throw new Error("claim " + res.status);
+      return res.json();
+    }).then(function(){
+      /* الحجز نفسه: مقبول + مين استلمه، عشان لوحة الإدارة تشوفها */
+      var bf = {
+        status: { stringValue: "accepted" }, decidedAtMs: { integerValue: String(now) },
+        claimedBy: { stringValue: ME.email }, claimedByName: { stringValue: ME.name || ME.email },
+        claimedAtMs: { integerValue: String(now) }
+      };
+      var mask = ["status","decidedAtMs","claimedBy","claimedByName","claimedAtMs"].map(function(f){ return "updateMask.fieldPaths=" + f; }).join("&");
+      return fetch(BASE + "/bookings/" + encodeURIComponent(r.id) + "?key=" + CFG.apiKey + "&" + mask, {
+        method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify({ fields: bf })
+      }).catch(function(){ return null; });
+    }).then(function(){
+      /* حالة الحجز اللي تطبيق العميل بيقراها: مقبول. من غير أي اسم أو بيانات داخلية. */
+      return fetch(BASE + "/booking_status/" + encodeURIComponent(r.id) + "?key=" + CFG.apiKey + "&updateMask.fieldPaths=status", {
+        method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify({ fields: { status: { stringValue: "accepted" } } })
+      }).catch(function(){ return null; });
+    });
+  }
+
+  function setTabs(name){
+    filter = name;
+    Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function(x){ x.setAttribute("aria-pressed", String(x.getAttribute("data-filter") === name)); });
+  }
+
+  /* ضبط فرع الحجز: من غير branchId المهندس مش هيشوف الحجز، ولا حتى لو الاسم مكتوب. */
+  function setBookingBranch(id){
+    var r = rows.filter(function(x){ return x.id === id; })[0]; if(!r) return;
+    var list = BRANCHES_LIST.map(function(b, i){ return (i+1) + ") " + b.name; }).join("\n");
+    var pick = prompt("اختار فرع الحجز:\n" + list, "1");
+    if (pick === null) return;
+    var br = BRANCHES_LIST[parseInt(String(pick).trim(), 10) - 1];
+    if (!br) { alert("اختيار غير صحيح."); return; }
+    return fetch(BASE + "/bookings/" + encodeURIComponent(id) + "?key=" + CFG.apiKey + "&updateMask.fieldPaths=branchId&updateMask.fieldPaths=branchName&updateMask.fieldPaths=branch", {
+      method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({ fields: { branchId: { stringValue: br.id }, branchName: { stringValue: br.name }, branch: { stringValue: br.name } } })
+    }).then(function(res){ if(!res.ok) throw new Error("branch " + res.status); return loadBookings(); })
+      .then(render)
+      .catch(function(e){ alert(errText(e, "تعذر ضبط فرع الحجز")); });
+  }
+
   function renderOrders(){
     var list = $("list");
-    if (!orders.length){ list.innerHTML = '<div class="empty">مفيش أوامر شغل لسه. اقبل حجز وأنشئ منه أمر شغل.</div>'; return; }
-    list.innerHTML = orders.map(function(o){
+    /* المهندس بيشوف الأوامر اللي استلمها هو بس. الإدارة بتشوف الكل. */
+    var shownOrders = isEngineer() ? orders.filter(function(o){ return (o.claimedBy || "") === ME.email; }) : orders;
+    if (!shownOrders.length){ list.innerHTML = '<div class="empty">' + (isEngineer() ? 'مفيش شغل باسمك لسه. استلم حجز من «حجوزات فرعي».' : 'مفيش أوامر شغل لسه. اقبل حجز وأنشئ منه أمر شغل.') + '</div>'; return; }
+    list.innerHTML = shownOrders.map(function(o){
       var st = o.stages.slice().sort(function(a,b){ return (Number(a.atMs)||0)-(Number(b.atMs)||0); });
       var last = st.length ? st[st.length-1] : null;
       var nextIdx = last ? stageIndex(last.stage)+1 : 0;
@@ -1117,6 +1350,7 @@
         (!o.branchId ? '<div style="margin-top:6px"><span class="chip" style="background:#fffbeb;color:#92400e">بدون فرع — المهندس مش هيشوف الأمر</span></div>' : '') +
         (dropoffFlags(o) ? '<div style="margin-top:6px"><span class="chip declined">عميل طلب اتصال (' + dropoffFlags(o) + ')</span></div>' : '') +
         (o.assignment ? '<div style="margin-top:6px;font-size:12px;color:#475569">المهندس المكلف: ' + esc(o.assignment.engineerName || o.assignment.engineerEmail) + ' · ' + ts(o.assignment.assignedAtMs) + '</div>' : '') +
+        (o.claimedBy ? '<div style="margin-top:6px;font-size:12px;color:#166534">مستلم: ' + esc(o.claimedByName || o.claimedBy) + (o.claimedAtMs ? ' · ' + ts(o.claimedAtMs) : '') + '</div>' : '') +
         '<div class="meta"><div>' + esc(o.vehicle || "—") + ' · ' + esc(o.branchName || "—") + '</div>' +
         '<div>' + esc(o.typeLabel || "—") + (o.slot ? ' · استلام العربية ' + esc(o.slot) : '') + (o.km ? ' · ' + esc(o.km) + ' كم' : '') + '</div>' +
         '<div>المرحلة الحالية: <b>' + esc(last ? stageLabel(last.stage) : "—") + '</b>' + (last ? ' · ' + esc(last.by||"") : '') + '</div>' +
@@ -1124,6 +1358,16 @@
           (longest ? ' · أطول مرحلة: ' + esc(longest.stage === 'waiting_parts' && o.waitingFor ? 'انتظار ' + o.waitingFor : stageLabel(longest.stage)) + ' ' + spanText(longest.span) : '') + '</div>' +
         '<div>إجمالي تنفيذ الخدمة: <b>' + spanText(execTotal) + '</b>' +
           ((o.waitingFor || st.some(function(x){ return x.stage === "waiting_parts"; })) ? ' (الانتظار مش محسوب)' : '') + '</div>' +
+        '</div>' +
+        '<div class="parts"><div class="parts-h">بيانات الحجز' + (o.bookingCode ? ' · ' + esc(o.bookingCode) : '') + '</div>' +
+          '<div class="part"><span>العميل</span><em>' + esc(o.customerName || '—') + '</em></div>' +
+          (o.phone ? '<div class="part"><span>الموبايل</span><em><a href="tel:' + esc(o.phone) + '" style="color:inherit">' + esc(o.phone) + '</a></em></div>' : '') +
+          '<div class="part"><span>العربية</span><em>' + esc(o.vehicle || '—') + '</em></div>' +
+          '<div class="part"><span>الخدمة</span><em>' + esc(o.typeLabel || '—') + '</em></div>' +
+          ((o.date || o.slot) ? '<div class="part"><span>الموعد</span><em>' + esc(fmtDate(o.date)) + (o.slot ? ' · ' + esc(o.slot) : '') + '</em></div>' : '') +
+          (o.complaint ? '<div class="part"><span>شكوى العميل</span><em>' + esc(o.complaint) + '</em></div>' : '') +
+          (o.parts ? '<div class="part"><span>قطع مطلوبة</span><em>' + esc(o.parts) + '</em></div>' : '') +
+          ((o.maintenanceItems && o.maintenanceItems.length) ? o.maintenanceItems.map(function(m){ return '<div class="part"><span>بند صيانة</span><em>' + esc(m.name) + (m.intervalKm ? ' · ' + esc(m.intervalKm) + ' كم' : '') + '</em></div>'; }).join('') : '') +
         '</div>' +
         '<div class="timeline">' + rows + '</div>' +
         ((o.dropoffItems && o.dropoffItems.length) ? '<div style="margin-top:8px"><b style="font-size:12.5px">ملاحظات الاستلام</b>' +
@@ -1183,14 +1427,14 @@
           '</div>' : '') +
         '<div class="actions">' +
           (!closed && next ? '<button class="ok" data-act="advance" data-id="' + o.id + '" data-stage="' + next[0] + '">' + esc(next[1]) + '</button>' : '') +
-          '<button class="alt" data-act="setno" data-id="' + o.id + '">' + (o.orderNo ? 'تغيير رقم أمر الشغل' : 'إدخال رقم أمر الشغل') + '</button>' +
+          (isEngineer() ? '' : '<button class="alt" data-act="setno" data-id="' + o.id + '">' + (o.orderNo ? 'تغيير رقم أمر الشغل' : 'إدخال رقم أمر الشغل') + '</button>') +
           '<button class="alt" data-act="carhistory" data-id="' + o.id + '">سجل العربية</button>' +
-          (!o.branchId ? '<button class="alt" data-act="setbranch" data-id="' + o.id + '">ضبط الفرع</button>' : '') +
+          (!o.branchId && !isEngineer() ? '<button class="alt" data-act="setbranch" data-id="' + o.id + '">ضبط الفرع</button>' : '') +
           (!closed ? '<button class="alt" data-act="arrival" data-id="' + o.id + '">' + (Number(o.arrivedAtMs) > 0 ? 'تعديل وقت الوصول' : 'تسجيل وصول العربية') + '</button>' : '') +
-          '<button class="alt" data-act="assign" data-id="' + o.id + '">' + (o.assignment ? 'تغيير المهندس' : 'تكليف مهندس') + '</button>' +
+          (isEngineer() ? '' : '<button class="alt" data-act="assign" data-id="' + o.id + '">' + (o.assignment ? 'تغيير المهندس' : 'تكليف مهندس') + '</button>') +
           (!closed ? '<button class="alt" data-act="dropoff" data-id="' + o.id + '">ملاحظات الاستلام</button>' : '') +
           (!closed ? '<button class="alt" data-act="estimate" data-id="' + o.id + '">ملاحظات الفحص والمقايسة</button>' : '') +
-          (!closed ? '<button class="alt" data-act="close" data-id="' + o.id + '">إغلاق واعتماد</button>' : '') +
+          (!closed && !isEngineer() ? '<button class="alt" data-act="close" data-id="' + o.id + '">إغلاق واعتماد</button>' : '') +
         '</div></div>';
     }).join("");
   }
@@ -1235,6 +1479,8 @@
   function createOrder(bookingId){
     var r = rows.filter(function(x){ return x.id === bookingId; })[0];
     if (!r) return;
+    /* حجز له أمر شغل بالفعل (المهندس استلمه) — مفيش أمر تاني لنفس الحجز. */
+    if (orderForBookingId(r.id)) { alert("الحجز ده له أمر شغل بالفعل — شوفه في تبويب «أوامر الشغل»."); return; }
     var now = Date.now();
     var typed = prompt("رقم أمر الشغل من المركز (سيبه فاضي لو هتكتبه بعدين):", "");
     if (typed === null) return;
@@ -1531,9 +1777,27 @@
   $("loginForm").addEventListener("submit", function(e){
     e.preventDefault();
     var btn = $("loginBtn"); btn.disabled = true; $("loginErr").style.display = "none";
-    signIn(staffEmailFromUsername($("email").value), $("password").value)
-      .then(function(res){ token = res.idToken; staffEmail = res.email || staffEmailFromUsername($("email").value); sessionStorage.setItem("rg_admin_token", token); sessionStorage.setItem("rg_admin_email", staffEmail); showBoard(); })
-      .catch(function(err){ $("loginErr").textContent = "الدخول فشل: " + err.message; $("loginErr").style.display = "block"; })
+    var typed = staffEmailFromUsername($("email").value);
+    signIn(typed, $("password").value)
+      .then(function(res){
+        token = res.idToken; tokenAt = Date.now(); refreshToken = res.refreshToken || null;
+        staffEmail = res.email || typed;
+        ME = { uid: res.localId || "", email: staffEmail, role: "admin", branchId: "", branchName: "", name: "" };
+        sessionStorage.setItem("rg_admin_token", token);
+        sessionStorage.setItem("rg_admin_email", staffEmail);
+        sessionStorage.setItem("rg_admin_refresh", refreshToken || "");
+        sessionStorage.setItem("rg_admin_at", String(tokenAt));
+        return loadMe().then(function(me){ if (!me) throw new Error("NOT_STAFF"); });
+      })
+      .then(function(){ showBoard(); })
+      .catch(function(err){
+        var m = String((err && err.message) || "");
+        if (m === "NOT_STAFF") { token = null; sessionStorage.removeItem("rg_admin_token"); }
+        $("loginErr").textContent = m === "NOT_STAFF"
+          ? "الحساب ده مش حساب فريق. الإدارة لازم تعمله حساب من تبويب «الفريق» الأول."
+          : "الدخول فشل: " + m;
+        $("loginErr").style.display = "block";
+      })
       .then(function(){ btn.disabled = false; });
   });
 
@@ -1541,6 +1805,7 @@
     var b = e.target.closest("button[data-filter]"); if(!b) return;
     filter = b.getAttribute("data-filter");
     Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function(x){ x.setAttribute("aria-pressed", String(x === b)); });
+    if (filter === "queue") { renderQueue(); refreshQuiet(); return; }
     if (filter === "services") { loadServices().then(renderServices).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل الخدمات: ' + esc(errText(err, "")) + '</div>'; }); return; }
     if (filter === "prices") { loadOverrides().then(function(){ renderPrices(); }).catch(function(err){ renderPrices(); alert(errText(err, "تعذر تحميل التعديلات")); }); return; }
     if (filter === "team") { loadStaff().then(renderTeam).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل الفريق: ' + esc(errText(err, "")) + '</div>'; }); return; }
@@ -1552,6 +1817,23 @@
   $("list").addEventListener("click", function(e){
     var b = e.target.closest("button[data-act]"); if(!b) return;
     var id = b.getAttribute("data-id"), act = b.getAttribute("data-act");
+    if (act === "claim"){
+      var label = b.textContent;
+      b.disabled = true; b.textContent = "…";
+      claimBooking(id)
+        .then(function(){ setTabs("workorders"); return loadWorkOrders(); })
+        .then(function(){ render(); loadBookings().then(function(){ if (filter === "queue") render(); }).catch(function(){}); })
+        .catch(function(e){
+          if (e && e.taken){
+            alert("سبقك مهندس تاني على الحجز ده. القايمة هتتحدّث.");
+            return refreshQuiet();
+          }
+          alert(errText(e, "تعذر استلام الحجز"));
+        })
+        .then(function(){ b.disabled = false; b.textContent = label; });
+      return;
+    }
+    if (act === "setbbranch"){ setBookingBranch(id); return; }
     if (act === "carhistory"){ openCarHistory(id); return; }
     if (act === "dropoff"){ openDropoffEditor(id); return; }
     if (act === "editstaff"){ openStaffEditor(id); return; }
@@ -1603,19 +1885,80 @@
     decide(id, act, null, null, act === "declined" ? "مرفوض من الإدارة" : "تم القبول");
   });
 
-  $("logout").addEventListener("click", function(){ sessionStorage.removeItem("rg_admin_token"); token=null; showLogin(); });
+  $("logout").addEventListener("click", function(){
+    sessionStorage.removeItem("rg_admin_token"); sessionStorage.removeItem("rg_admin_refresh"); sessionStorage.removeItem("rg_admin_at");
+    token = null; refreshToken = null;
+    ME = { uid: "", email: "", role: "admin", branchId: "", branchName: "", name: "" };
+    showLogin();
+  });
 
-  function showLogin(){ $("login").style.display="block"; $("board").style.display="none"; $("logout").style.display="none"; }
+  var TABS_HTML = $("tabs").innerHTML;
+  var H1_TEXT = document.querySelector("header h1") ? document.querySelector("header h1").textContent : "";
+  var SUB_TEXT = document.querySelector("header .sub") ? document.querySelector("header .sub").textContent : "";
+  function showLogin(){
+    $("login").style.display="block"; $("board").style.display="none"; $("logout").style.display="none";
+    var h1 = document.querySelector("header h1"), sub = document.querySelector("header .sub");
+    if (h1) h1.textContent = H1_TEXT;
+    if (sub) sub.textContent = SUB_TEXT;
+    $("tabs").innerHTML = TABS_HTML;
+    filter = "new";
+  }
+  function engineerChrome(){
+    var h1 = document.querySelector("header h1"), sub = document.querySelector("header .sub");
+    if (h1) h1.textContent = "شاشة المهندس";
+    if (sub) sub.textContent = "راشد جروب · " + (ME.branchName || "بدون فرع");
+    $("tabs").innerHTML = '<button data-filter="queue" aria-pressed="true">حجوزات فرعي</button>' +
+      '<button data-filter="workorders" aria-pressed="false">شغلي</button>';
+    filter = "queue";
+  }
   function showBoard(){
     $("login").style.display="none"; $("board").style.display="block"; $("logout").style.display="inline-block";
+    if (isEngineer()){
+      engineerChrome();
+      $("list").innerHTML = '<div class="empty">جارٍ تحميل حجوزات الفرع…</div>';
+      ensureToken().then(function(){ return Promise.all([loadBookings(), loadWorkOrders()]); })
+        .then(function(){ render(); })
+        .catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل الحجوزات: ' + esc(errText(err, "")) + '</div>'; });
+      return;
+    }
     loadBookings().then(render).catch(function(err){
       $("list").innerHTML = '<div class="empty">تعذر تحميل الحجوزات: ' + esc(err.message) + '</div>';
     });
   }
 
+  /* تحديث صامت: بيشتغل كل شوية عشان الحجز الجديد يظهر للمهندس من غير ما يعمل
+     تحديث بنفسه. مفيش أي رسالة لو الشبكة قطعت — الشاشة تفضل زي ما هي. */
+  var REFRESH_MS = 10000;
+  function refreshQuiet(){
+    return ensureToken()
+      .then(function(){ return loadBookings(); })
+      .then(function(){
+        if (isEngineer() || filter === "workorders") return loadWorkOrders();
+      })
+      .then(function(){
+        var live = { new:1, accepted:1, declined:1, rescheduled:1, all:1, queue:1, workorders:1 };
+        if (live[filter]) render();
+      })
+      .catch(function(){});
+  }
+  setInterval(function(){
+    if (document.hidden || !token) return;
+    if ($("board").style.display === "none") return;
+    refreshQuiet();
+  }, REFRESH_MS);
+  document.addEventListener("visibilitychange", function(){ if (!document.hidden && token) refreshQuiet(); });
+
   token = sessionStorage.getItem("rg_admin_token");
   staffEmail = sessionStorage.getItem("rg_admin_email") || "";
-  if (token) showBoard(); else showLogin();
+  refreshToken = sessionStorage.getItem("rg_admin_refresh") || null;
+  tokenAt = Number(sessionStorage.getItem("rg_admin_at") || 0) || 0;
+  if (token){
+    ME.email = staffEmail;
+    loadMe().then(function(me){
+      if (!me){ sessionStorage.removeItem("rg_admin_token"); token = null; showLogin(); return; }
+      showBoard();
+    }).catch(function(){ showBoard(); });
+  } else showLogin();
 })();
 </script>
 </body>
