@@ -608,6 +608,98 @@
     var total = accepted.reduce(function(a, l){ return a + (Number(l.price) || 0); }, 0);
     return { text: (accepted.length < lines.length ? "المقبول: " : "") + total.toLocaleString("en-US") + " ج", missing: false };
   }
+  /* ---------------- ورقة أمر الشغل PDF ----------------
+     كل تفاصيل الحجز والأمر في مستند عربي RTL بمقاس A4، يتطبع أو يتسيف PDF
+     من المتصفح (طباعة > حفظ كـ PDF). مفيش مكتبة خارجية، والخطوط من الجهاز. */
+  function pdfEsc(v){ return esc(v == null ? "" : String(v)); }
+  function pdfMoney(n){ var x = Number(n) || 0; return x > 0 ? x.toLocaleString("en-US") + " ج" : "—"; }
+  function orderPdfHtml(o){
+    var st = (o.stages || []).slice().sort(function(a,b){ return (Number(a.atMs)||0)-(Number(b.atMs)||0); });
+    var rowsHtml = function(label, value){
+      if (value === undefined || value === null || value === "") return "";
+      return '<tr><th>' + pdfEsc(label) + '</th><td>' + pdfEsc(value) + '</td></tr>';
+    };
+    var maint = (o.maintenanceItems || []).map(function(m){
+      return m.name + (m.intervalKm ? " (كل " + m.intervalKm + " كم)" : "");
+    }).join(" · ");
+    var consum = (o.consumables || []).map(function(c, i){
+      var price = Number(c.price) || 0;
+      return '<tr><td>' + (i+1) + '</td><td>' + pdfEsc(c.name) + '</td><td>' + pdfEsc(c.unit) + '</td><td>' + pdfMoney(price) + '</td></tr>';
+    }).join("");
+    var est = (o.estimate || []).map(function(e, i){
+      return '<tr><td>' + (i+1) + '</td><td>' + pdfEsc(e.name) + '</td><td>' + pdfMoney(e.price) + '</td></tr>';
+    }).join("");
+    var timeline = st.map(function(x){
+      return '<tr><td>' + pdfEsc(stageLabel(x.stage)) + '</td><td>' + pdfEsc(ts(x.atMs)) + '</td><td>' + pdfEsc(x.by || (o.audit || {})[x.stage + "@" + Number(x.atMs)] || "") + '</td></tr>';
+    }).join("");
+    var logo = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><rect width="1024" height="1024" rx="224" fill="#151922"/><path d="M150 812 L392 812 L620 566 L378 566 Z" fill="#E21B2D"/><g fill="none" stroke="#C8CDD4" stroke-width="92" stroke-linecap="square"><path d="M340 300 V 730"/><path d="M340 346 H 545 A 105 105 0 0 1 545 554 H 340"/><path d="M508 554 L 668 730"/></g></svg>')));
+    return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>أمر شغل ' + pdfEsc(o.orderNo || o.bookingCode || o.id) + '</title>' +
+      '<style>' +
+      '@page{size:A4;margin:14mm}' +
+      'body{font-family:"Segoe UI",Tahoma,"Noto Naskh Arabic",Arial,sans-serif;color:#0F172A;margin:0;font-size:12.5px;line-height:1.55}' +
+      '.head{display:flex;align-items:center;gap:12px;border-bottom:3px solid #E21B2D;padding-bottom:10px;margin-bottom:14px}' +
+      '.head img{width:46px;height:46px;border-radius:10px}' +
+      '.head .t{flex:1}.head b{font-size:17px;letter-spacing:.06em}.head span{display:block;font-size:10.5px;color:#64748B;letter-spacing:.22em}' +
+      '.meta{display:flex;gap:18px;font-size:11.5px;color:#475569;margin-bottom:14px;flex-wrap:wrap}' +
+      'h2{font-size:13px;margin:16px 0 6px;color:#9F1239;border-bottom:1px solid #E2E8F0;padding-bottom:4px}' +
+      'table{width:100%;border-collapse:collapse;margin-bottom:6px}' +
+      'th,td{text-align:right;padding:6px 8px;border-bottom:1px solid #EEF2F7;vertical-align:top}' +
+      'th{width:34%;color:#475569;font-weight:600;background:#F8FAFC}' +
+      'table.grid th{width:auto;background:#F8FAFC}' +
+      '.foot{margin-top:18px;border-top:1px solid #E2E8F0;padding-top:8px;font-size:10.5px;color:#64748B;display:flex;justify-content:space-between}' +
+      '.sign{margin-top:26px;display:flex;gap:40px}.sign div{flex:1;border-top:1px dashed #94A3B8;padding-top:6px;font-size:11px;color:#475569}' +
+      '</style></head><body>' +
+      '<div class="head"><img src="' + logo + '" alt=""><div class="t"><b>RASHED GROUP</b><span>AUTO SERVICE</span></div>' +
+      '<div style="text-align:left;font-size:11.5px;color:#475569">' + pdfEsc(o.branchName || "") + '</div></div>' +
+      '<div class="meta"><div>أمر شغل: <b>' + pdfEsc(o.orderNo || "—") + '</b></div><div>كود الحجز: <b>' + pdfEsc(o.bookingCode || "—") + '</b></div>' +
+      '<div>تاريخ الفتح: <b>' + pdfEsc(ts(o.createdAtMs)) + '</b></div><div>المهندس: <b>' + pdfEsc(o.claimedByName || o.claimedBy || "—") + '</b></div></div>' +
+      '<h2>بيانات العميل والعربية</h2><table>' +
+      rowsHtml("العميل", o.customerName) + rowsHtml("الموبايل", o.phone) +
+      rowsHtml("العربية", o.vehicle) + rowsHtml("سنة الموديل", o.vehicleYear) +
+      rowsHtml("الشاسيه (VIN)", o.chassis) + rowsHtml("العداد (كم)", o.km) +
+      rowsHtml("الفرع", o.branchName) + rowsHtml("الخدمة", o.typeLabel) +
+      rowsHtml("الموعد", (fmtDate(o.date) || "") + (o.slot ? " · " + o.slot : "")) +
+      rowsHtml("المرحلة الحالية", st.length ? stageLabel(st[st.length-1].stage) : "") +
+      '</table>' +
+      (o.complaint ? '<h2>شكوى العميل</h2><p style="margin:0 0 6px">' + pdfEsc(o.complaint) + '</p>' : '') +
+      (o.parts ? '<h2>قطع مطلوبة</h2><p style="margin:0 0 6px">' + pdfEsc(o.parts) + '</p>' : '') +
+      (maint ? '<h2>بنود الصيانة المطلوبة</h2><p style="margin:0 0 6px">' + pdfEsc(maint) + '</p>' : '') +
+      (consum ? '<h2>مستهلكات طلبها العميل</h2><table class="grid"><thead><tr><th>#</th><th>القطعة</th><th>الوحدة</th><th>السعر</th></tr></thead><tbody>' + consum + '</tbody></table>' : '') +
+      (est ? '<h2>المقايسة</h2><table class="grid"><thead><tr><th>#</th><th>البند</th><th>السعر</th></tr></thead><tbody>' + est + '</tbody></table>' +
+        '<p style="margin:4px 0 0;font-weight:700">الإجمالي: ' + pdfMoney((o.estimate || []).reduce(function(a,b){ return a + (Number(b.price)||0); }, 0)) + '</p>' : '') +
+      (o.inspectionNotes ? '<h2>ملاحظات الفحص</h2><p style="margin:0 0 6px">' + pdfEsc(o.inspectionNotes) + '</p>' : '') +
+      ((o.dropoffItems && o.dropoffItems.length) ? '<h2>ملاحظات الاستلام</h2><p style="margin:0 0 6px">' + pdfEsc(o.dropoffItems.map(function(x){ return x.name; }).join(" · ")) + '</p>' : '') +
+      (timeline ? '<h2>المراحل</h2><table class="grid"><thead><tr><th>المرحلة</th><th>الوقت</th><th>بواسطة</th></tr></thead><tbody>' + timeline + '</tbody></table>' : '') +
+      '<div class="sign"><div>توقيع العميل</div><div>توقيع المهندس</div></div>' +
+      '<div class="foot"><span>راشد جروب — خدمة عملاء 16618</span><span>طُبع في ' + pdfEsc(ts(Date.now())) + '</span></div>' +
+      '</body></html>';
+  }
+  function openOrderPdf(id){
+    var o = orders.filter(function(x){ return x.id === id; })[0];
+    if (!o) { alert("أمر الشغل مش محمّل."); return; }
+    var ov = document.createElement("div");
+    ov.className = "ov";
+    ov.innerHTML = '<div class="ocard" style="max-height:96vh"><div class="ohead"><b>ورقة أمر الشغل — PDF</b><button type="button" class="x" data-close="1">✕</button></div>' +
+      '<div class="obody" style="padding:0"><iframe id="pdfFrame" style="width:100%;height:68vh;border:0;background:#fff"></iframe></div>' +
+      '<div class="ofoot" style="display:flex;gap:8px"><button type="button" class="ok" id="pdfPrint" style="flex:1">حفظ / طباعة PDF</button>' +
+      '<button type="button" class="alt" id="pdfOpen" style="flex:1">فتح في نافذة</button></div></div>';
+    document.body.appendChild(ov);
+    var html = orderPdfHtml(o);
+    var frame = ov.querySelector("#pdfFrame");
+    frame.srcdoc = html;
+    ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
+    ov.querySelector("#pdfPrint").addEventListener("click", function(){
+      try { frame.contentWindow.focus(); frame.contentWindow.print(); }
+      catch (e) { alert("المتصفح منع الطباعة. استخدم «فتح في نافذة» وبعدها طباعة."); }
+    });
+    ov.querySelector("#pdfOpen").addEventListener("click", function(){
+      var w = window.open("", "_blank");
+      if (!w) { alert("المتصفح منع فتح النافذة."); return; }
+      w.document.write(html); w.document.close(); setTimeout(function(){ try { w.print(); } catch (e) {} }, 400);
+    });
+  }
+
   function openCarHistory(id){
     var o = orders.filter(function(x){ return x.id === id; })[0];
     if (!o) return;
@@ -1441,6 +1533,7 @@
         '<div class="actions">' +
           (!closed && next ? '<button class="ok" data-act="advance" data-id="' + o.id + '" data-stage="' + next[0] + '">' + esc(next[1]) + '</button>' : '') +
           (isEngineer() ? '' : '<button class="alt" data-act="setno" data-id="' + o.id + '">' + (o.orderNo ? 'تغيير رقم أمر الشغل' : 'إدخال رقم أمر الشغل') + '</button>') +
+          '<button class="ok" data-act="pdf" data-id="' + o.id + '">تنزيل PDF</button>' +
           '<button class="alt" data-act="carhistory" data-id="' + o.id + '">سجل العربية</button>' +
           (!o.branchId && !isEngineer() ? '<button class="alt" data-act="setbranch" data-id="' + o.id + '">ضبط الفرع</button>' : '') +
           (!closed ? '<button class="alt" data-act="arrival" data-id="' + o.id + '">' + (Number(o.arrivedAtMs) > 0 ? 'تعديل وقت الوصول' : 'تسجيل وصول العربية') + '</button>' : '') +
@@ -1846,6 +1939,7 @@
         .then(function(){ b.disabled = false; b.textContent = label; });
       return;
     }
+    if (act === "pdf"){ openOrderPdf(id); return; }
     if (act === "setbbranch"){ setBookingBranch(id); return; }
     if (act === "carhistory"){ openCarHistory(id); return; }
     if (act === "dropoff"){ openDropoffEditor(id); return; }
