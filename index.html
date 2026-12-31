@@ -113,6 +113,7 @@
       <button data-filter="team" aria-pressed="false">الفريق</button>
       <button data-filter="services" aria-pressed="false">الخدمات</button>
       <button data-filter="prices" aria-pressed="false">أسعار الجدول</button>
+      <button data-filter="feedback" aria-pressed="false">التقييمات والشكاوى</button>
     </div>
     <div id="list"></div>
   </div>
@@ -608,6 +609,82 @@
     var total = accepted.reduce(function(a, l){ return a + (Number(l.price) || 0); }, 0);
     return { text: (accepted.length < lines.length ? "المقبول: " : "") + total.toLocaleString("en-US") + " ج", missing: false };
   }
+  /* ---------------- التقييمات والشكاوى ----------------
+     مستند واحد لكل أمر شغل: رقم المستند هو رقم أمر الشغل، فمفيش تقييمين لنفس الزيارة.
+     الموظف يعلّم «تم الاطلاع» أو يكتب رد، والقاعدة تمنع أي تعديل تاني. */
+  var feedbackRows = [];
+
+  function loadFeedback(){
+    /* أرقام أوامر الشغل وأسماء العملاء بتيجي من orders — لو التبويب ده اتفتح الأول
+       لازم نحمّلها الأول، وإلا التقييم يظهر من غير رقم أمر ولا اسم. */
+    if (!orders.length) {
+      return loadWorkOrders().then(loadFeedbackRows);
+    }
+    return loadFeedbackRows();
+  }
+
+  function loadFeedbackRows(){
+    var body = { structuredQuery: { from: [{ collectionId: "feedback" }], limit: 200 }};
+    if (isEngineer() && ME.branchId) {
+      body.structuredQuery.where = { fieldFilter: { field: { fieldPath: "branchId" }, op: "EQUAL", value: { stringValue: ME.branchId } } };
+    }
+    return fetch(BASE + ":runQuery", { method:"POST", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token }, body: JSON.stringify(body) })
+      .then(function(r){ if (!r.ok) return r.text().then(function(t){ throw new Error("feedback " + r.status + " " + String(t).slice(0,140)); }); return r.json(); })
+      .then(function(items){
+        feedbackRows = (Array.isArray(items)?items:[]).filter(function(x){ return x.document; }).map(function(x){
+          var d = x.document, f = d.fields || {};
+          return { id: d.name.split("/").pop(), orderId: val(f.orderId), branchId: val(f.branchId),
+            customerUid: val(f.customerUid), rating: Number(val(f.rating)) || 0, comment: val(f.comment),
+            complaint: !!(f.complaint && f.complaint.booleanValue === true), status: val(f.status) || "new",
+            createdAtMs: Number(val(f.createdAtMs)) || 0, staffReply: val(f.staffReply),
+            repliedAtMs: Number(val(f.repliedAtMs)) || 0, repliedBy: val(f.repliedBy) };
+        }).sort(function(a,b){ return b.createdAtMs - a.createdAtMs; });
+        return feedbackRows;
+      });
+  }
+
+  function feedbackStars(n){
+    var k = Math.max(0, Math.min(5, Number(n)||0)), out = "";
+    for (var i=0;i<5;i++) out += '<span style="color:' + (i<k ? '#f5b301' : '#cbd5e1') + '">★</span>';
+    return out;
+  }
+
+  function renderFeedback(){
+    if (!feedbackRows.length) { $("list").innerHTML = '<div class="empty">مفيش تقييمات لسه. أول ما عميل يقيّم زيارة هتظهر هنا.</div>'; return; }
+    var statusText = { new: "جديد", seen: "تم الاطلاع", replied: "تم الرد" };
+    $("list").innerHTML = feedbackRows.map(function(f){
+      var o = orders.filter(function(x){ return x.id === f.orderId; })[0];
+      var badge = f.complaint ? '<span class="chip" style="background:#fee2e2;color:#b91c1c;border-color:#fecaca">شكوى</span>' : '';
+      return '<div class="ocard" style="margin-bottom:10px;padding:14px">' +
+        '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">' +
+          '<b>' + (o && o.orderNo ? esc(o.orderNo) : esc(f.orderId)) + '</b>' +
+          '<span style="font-size:19px;letter-spacing:2px">' + feedbackStars(f.rating) + '</span>' +
+          badge +
+          '<span class="chip">' + esc(statusText[f.status] || f.status) + '</span>' +
+        '</div>' +
+        '<div style="font-size:12px;color:#64748b;margin-bottom:8px">' + ts(f.createdAtMs) +
+          ' · ' + esc((o && (o.customerName || o.vehicle)) || "بدون بيانات") +
+          ' · ' + esc((o && o.branchName) || f.branchId || "") + '</div>' +
+        '<div style="font-size:13px;line-height:1.75">' +
+          (f.comment ? esc(f.comment) : '<span style="color:#94a3b8">بدون تعليق</span>') + '</div>' +
+        (f.staffReply ? '<div style="margin-top:8px;font-size:12.5px;color:#0a7d3c">رد الفرع: ' + esc(f.staffReply) + (f.repliedBy ? ' — ' + esc(f.repliedBy) : '') + '</div>' : '') +
+        '<input id="fbReply-' + esc(f.id) + '" placeholder="اكتب رد الفرع" value="' + esc(f.staffReply || "") + '" style="width:100%;box-sizing:border-box;margin-top:10px;font-family:inherit;font-size:13px;padding:9px 11px;border:1px solid #e2e8f0;border-radius:10px">' +
+        '<div style="display:flex;gap:8px;margin-top:8px">' +
+          '<button class="ok" data-act="fbreply" data-id="' + esc(f.id) + '">إرسال الرد</button>' +
+          (f.status === "new" ? '<button class="alt" data-act="fbseen" data-id="' + esc(f.id) + '">تم الاطلاع</button>' : '') +
+        '</div>' +
+      '</div>';
+    }).join("");
+  }
+
+  function setFeedback(id, fields){
+    var mask = Object.keys(fields).map(function(k){ return "updateMask.fieldPaths=" + k; }).join("&");
+    return fetch(BASE + "/feedback/" + encodeURIComponent(id) + "?key=" + CFG.apiKey + "&" + mask, {
+      method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({ fields: fields })
+    }).then(function(r){ if (!r.ok) return r.text().then(function(t){ throw new Error("feedback " + r.status + " " + String(t).slice(0,140)); }); return r.json(); });
+  }
+
   /* ---------------- ورقة أمر الشغل PDF ----------------
      كل تفاصيل الحجز والأمر في مستند عربي RTL بمقاس A4، يتطبع أو يتسيف PDF
      من المتصفح (طباعة > حفظ كـ PDF). مفيش مكتبة خارجية، والخطوط من الجهاز. */
@@ -1914,6 +1991,7 @@
     if (filter === "queue") { renderQueue(); refreshQuiet(); return; }
     if (filter === "services") { loadServices().then(renderServices).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل الخدمات: ' + esc(errText(err, "")) + '</div>'; }); return; }
     if (filter === "prices") { loadOverrides().then(function(){ renderPrices(); }).catch(function(err){ renderPrices(); alert(errText(err, "تعذر تحميل التعديلات")); }); return; }
+    if (filter === "feedback") { loadFeedback().then(renderFeedback).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل التقييمات: ' + esc(errText(err, "")) + '</div>'; }); return; }
     if (filter === "team") { loadStaff().then(renderTeam).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل الفريق: ' + esc(errText(err, "")) + '</div>'; }); return; }
     if (filter === "posts") { loadPosts().then(renderPosts).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل المنشورات: ' + esc(errText(err, "")) + '</div>'; }); return; }
     if (filter === "workorders") { loadWorkOrders().then(render).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل أوامر الشغل: ' + esc(err.message) + '</div>'; }); return; }
@@ -1940,6 +2018,27 @@
       return;
     }
     if (act === "pdf"){ openOrderPdf(id); return; }
+    if (act === "fbseen"){
+      b.disabled = true;
+      setFeedback(id, { status: { stringValue: "seen" } })
+        .then(function(){ return loadFeedback(); }).then(renderFeedback)
+        .catch(function(e){ alert(errText(e, "تعذر تحديث التقييم")); b.disabled = false; });
+      return;
+    }
+    if (act === "fbreply"){
+      var inp = document.getElementById("fbReply-" + id);
+      var txt = inp ? String(inp.value || "").trim() : "";
+      if (!txt){ alert("اكتب الرد الأول."); return; }
+      b.disabled = true;
+      setFeedback(id, {
+        status: { stringValue: "replied" },
+        staffReply: { stringValue: txt.slice(0, 1000) },
+        repliedAtMs: { integerValue: String(Date.now()) },
+        repliedBy: { stringValue: staffEmail || ME.email || "" }
+      }).then(function(){ return loadFeedback(); }).then(renderFeedback)
+        .catch(function(e){ alert(errText(e, "تعذر إرسال الرد")); b.disabled = false; });
+      return;
+    }
     if (act === "setbbranch"){ setBookingBranch(id); return; }
     if (act === "carhistory"){ openCarHistory(id); return; }
     if (act === "dropoff"){ openDropoffEditor(id); return; }
