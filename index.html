@@ -161,14 +161,6 @@
   function isEngineer(){ return ME.role === "engineer"; }
 
   /* مراحل أمر الشغل — نفس ترتيب التطبيق */
-  var STAGES = [
-    ["new","حجز جديد"],["confirmed","مؤكد"],["arrived","وصول"],["received","استلام السيارة"],
-    ["inspection","فحص"],["estimate","مقايسة"],["customer_approval","موافقة العميل"],
-    ["assigned","تسليم للفني"],["in_progress","تنفيذ الخدمة"],["work_done","انتهت عملية الصيانة"],["waiting_parts","انتظار قطع غيار"],
-    ["quality_check","فحص الجودة"],["invoiced","الفاتورة والدفع"],["delivered","التسليم"],["follow_up","المتابعة"]
-  ];
-  function stageIndex(k){ for (var i=0;i<STAGES.length;i++) if (STAGES[i][0]===k) return i; return -1; }
-  function stageLabel(k){ var i=stageIndex(k); return i<0?k:STAGES[i][1]; }
   function arr(list){ return { arrayValue: { values: list.map(function(o){ return { mapValue: { fields: o } }; }) } }; }
   /* نفس تنسيق التاريخ في التطبيق: يوم/شهر/سنة بأرقام غربية */
   function fmtDate(v){
@@ -289,21 +281,6 @@
 
   /* اللي عمل المرحلة يتسجل في مستند منفصل تحت أمر الشغل، ومش بيتكتب في المستند
      اللي العميل بيقراه. العميل يشوف المرحلة ووقتها بس. */
-  function postAudit(orderId, stage, atMs, by){
-    var id = "a" + atMs;
-    return fetch(BASE + "/work_orders/" + encodeURIComponent(orderId) + "/audit/" + id + "?key=" + CFG.apiKey, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-      body: JSON.stringify({ fields: {
-        stage: { stringValue: stage },
-        atMs: { integerValue: String(atMs) },
-        by: { stringValue: by || staffEmail || "" }
-      } })
-    }).then(function(r){ if (!r.ok) throw new Error("audit " + r.status); return true; });
-  }
-  function stagePayload(list){
-    return arr(list.map(function(x){ return { stage:{stringValue:x.stage}, atMs:{integerValue:String(x.atMs)} }; }));
-  }
 
   function loadWorkOrders(){
     var body = { structuredQuery: { from: [{ collectionId: "work_orders" }],
@@ -603,17 +580,6 @@
 
 
   /* سجل العربية من أوامر الشغل نفسها — مفيش نسخة تانية، والناقص بيتقال صريح */
-  function orderCharge(o){
-    var lines = (o.estimate || []);
-    if (!lines.length) return { text: "مفيش بنود مسجلة", missing: true };
-    var priced = lines.filter(function(l){ return Number(l.price) > 0; });
-    if (!priced.length) return { text: "البنود مش مسعّرة", missing: true };
-    var dec = o.lineDecisions || {};
-    var accepted = lines.filter(function(l, i){ var d = dec[String(i)] || dec[i]; return !d || d.status === "accepted"; });
-    if (!accepted.length) return { text: "مفيش بنود مقبولة", missing: true };
-    var total = accepted.reduce(function(a, l){ return a + (Number(l.price) || 0); }, 0);
-    return { text: (accepted.length < lines.length ? "المقبول: " : "") + total.toLocaleString("en-US") + " ج", missing: false };
-  }
   /* ---------------- التقييمات والشكاوى ----------------
      مستند واحد لكل أمر شغل: رقم المستند هو رقم أمر الشغل، فمفيش تقييمين لنفس الزيارة.
      الموظف يعلّم «تم الاطلاع» أو يكتب رد، والقاعدة تمنع أي تعديل تاني. */
@@ -693,179 +659,11 @@
   /* ---------------- ورقة أمر الشغل PDF ----------------
      كل تفاصيل الحجز والأمر في مستند عربي RTL بمقاس A4، يتطبع أو يتسيف PDF
      من المتصفح (طباعة > حفظ كـ PDF). مفيش مكتبة خارجية، والخطوط من الجهاز. */
-  function pdfEsc(v){ return esc(v == null ? "" : String(v)); }
-  function pdfMoney(n){ var x = Number(n) || 0; return x > 0 ? x.toLocaleString("en-US") + " ج" : "—"; }
-  function orderPdfHtml(o){
-    var st = (o.stages || []).slice().sort(function(a,b){ return (Number(a.atMs)||0)-(Number(b.atMs)||0); });
-    var rowsHtml = function(label, value){
-      if (value === undefined || value === null || value === "") return "";
-      return '<tr><th>' + pdfEsc(label) + '</th><td>' + pdfEsc(value) + '</td></tr>';
-    };
-    var maint = (o.maintenanceItems || []).map(function(m){
-      return m.name + (m.intervalKm ? " (كل " + m.intervalKm + " كم)" : "");
-    }).join(" · ");
-    var consum = (o.consumables || []).map(function(c, i){
-      var price = Number(c.price) || 0;
-      return '<tr><td>' + (i+1) + '</td><td>' + pdfEsc(c.name) + '</td><td>' + pdfEsc(c.unit) + '</td><td>' + pdfMoney(price) + '</td></tr>';
-    }).join("");
-    var est = (o.estimate || []).map(function(e, i){
-      return '<tr><td>' + (i+1) + '</td><td>' + pdfEsc(e.name) + '</td><td>' + pdfMoney(e.price) + '</td></tr>';
-    }).join("");
-    var timeline = st.map(function(x){
-      return '<tr><td>' + pdfEsc(stageLabel(x.stage)) + '</td><td>' + pdfEsc(ts(x.atMs)) + '</td><td>' + pdfEsc(x.by || (o.audit || {})[x.stage + "@" + Number(x.atMs)] || "") + '</td></tr>';
-    }).join("");
-    var logo = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><rect width="1024" height="1024" rx="224" fill="#151922"/><path d="M150 812 L392 812 L620 566 L378 566 Z" fill="#E21B2D"/><g fill="none" stroke="#C8CDD4" stroke-width="92" stroke-linecap="square"><path d="M340 300 V 730"/><path d="M340 346 H 545 A 105 105 0 0 1 545 554 H 340"/><path d="M508 554 L 668 730"/></g></svg>')));
-    return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>أمر شغل ' + pdfEsc(o.orderNo || o.bookingCode || o.id) + '</title>' +
-      '<style>' +
-      '@page{size:A4;margin:14mm}' +
-      'body{font-family:"Segoe UI",Tahoma,"Noto Naskh Arabic",Arial,sans-serif;color:#0F172A;margin:0;font-size:12.5px;line-height:1.55}' +
-      '.head{display:flex;align-items:center;gap:12px;border-bottom:3px solid #E21B2D;padding-bottom:10px;margin-bottom:14px}' +
-      '.head img{width:46px;height:46px;border-radius:10px}' +
-      '.head .t{flex:1}.head b{font-size:17px;letter-spacing:.06em}.head span{display:block;font-size:10.5px;color:#64748B;letter-spacing:.22em}' +
-      '.meta{display:flex;gap:18px;font-size:11.5px;color:#475569;margin-bottom:14px;flex-wrap:wrap}' +
-      'h2{font-size:13px;margin:16px 0 6px;color:#9F1239;border-bottom:1px solid #E2E8F0;padding-bottom:4px}' +
-      'table{width:100%;border-collapse:collapse;margin-bottom:6px}' +
-      'th,td{text-align:right;padding:6px 8px;border-bottom:1px solid #EEF2F7;vertical-align:top}' +
-      'th{width:34%;color:#475569;font-weight:600;background:#F8FAFC}' +
-      'table.grid th{width:auto;background:#F8FAFC}' +
-      '.foot{margin-top:18px;border-top:1px solid #E2E8F0;padding-top:8px;font-size:10.5px;color:#64748B;display:flex;justify-content:space-between}' +
-      '.sign{margin-top:26px;display:flex;gap:40px}.sign div{flex:1;border-top:1px dashed #94A3B8;padding-top:6px;font-size:11px;color:#475569}' +
-      '</style></head><body>' +
-      '<div class="head"><img src="' + logo + '" alt=""><div class="t"><b>RASHED GROUP</b><span>AUTO SERVICE</span></div>' +
-      '<div style="text-align:left;font-size:11.5px;color:#475569">' + pdfEsc(o.branchName || "") + '</div></div>' +
-      '<div class="meta"><div>أمر شغل: <b>' + pdfEsc(o.orderNo || "—") + '</b></div><div>كود الحجز: <b>' + pdfEsc(o.bookingCode || "—") + '</b></div>' +
-      '<div>تاريخ الفتح: <b>' + pdfEsc(ts(o.createdAtMs)) + '</b></div><div>المهندس: <b>' + pdfEsc(o.claimedByName || o.claimedBy || "—") + '</b></div></div>' +
-      '<h2>بيانات العميل والعربية</h2><table>' +
-      rowsHtml("العميل", o.customerName) + rowsHtml("الموبايل", o.phone) +
-      rowsHtml("العربية", o.vehicle) + rowsHtml("سنة الموديل", o.vehicleYear) +
-      rowsHtml("الشاسيه (VIN)", o.chassis) + rowsHtml("العداد (كم)", o.km) +
-      rowsHtml("الفرع", o.branchName) + rowsHtml("الخدمة", o.typeLabel) +
-      rowsHtml("الموعد", (fmtDate(o.date) || "") + (o.slot ? " · " + o.slot : "")) +
-      rowsHtml("المرحلة الحالية", st.length ? stageLabel(st[st.length-1].stage) : "") +
-      '</table>' +
-      (o.complaint ? '<h2>شكوى العميل</h2><p style="margin:0 0 6px">' + pdfEsc(o.complaint) + '</p>' : '') +
-      (o.parts ? '<h2>قطع مطلوبة</h2><p style="margin:0 0 6px">' + pdfEsc(o.parts) + '</p>' : '') +
-      (maint ? '<h2>بنود الصيانة المطلوبة</h2><p style="margin:0 0 6px">' + pdfEsc(maint) + '</p>' : '') +
-      (consum ? '<h2>مستهلكات طلبها العميل</h2><table class="grid"><thead><tr><th>#</th><th>القطعة</th><th>الوحدة</th><th>السعر</th></tr></thead><tbody>' + consum + '</tbody></table>' : '') +
-      (est ? '<h2>المقايسة</h2><table class="grid"><thead><tr><th>#</th><th>البند</th><th>السعر</th></tr></thead><tbody>' + est + '</tbody></table>' +
-        '<p style="margin:4px 0 0;font-weight:700">الإجمالي: ' + pdfMoney((o.estimate || []).reduce(function(a,b){ return a + (Number(b.price)||0); }, 0)) + '</p>' : '') +
-      (o.inspectionNotes ? '<h2>ملاحظات الفحص</h2><p style="margin:0 0 6px">' + pdfEsc(o.inspectionNotes) + '</p>' : '') +
-      ((o.dropoffItems && o.dropoffItems.length) ? '<h2>ملاحظات الاستلام</h2><p style="margin:0 0 6px">' + pdfEsc(o.dropoffItems.map(function(x){ return x.name; }).join(" · ")) + '</p>' : '') +
-      (timeline ? '<h2>المراحل</h2><table class="grid"><thead><tr><th>المرحلة</th><th>الوقت</th><th>بواسطة</th></tr></thead><tbody>' + timeline + '</tbody></table>' : '') +
-      '<div class="sign"><div>توقيع العميل</div><div>توقيع المهندس</div></div>' +
-      '<div class="foot"><span>راشد جروب — خدمة عملاء 16618</span><span>طُبع في ' + pdfEsc(ts(Date.now())) + '</span></div>' +
-      '</body></html>';
-  }
-  function openOrderPdf(id){
-    var o = orders.filter(function(x){ return x.id === id; })[0];
-    if (!o) { alert("أمر الشغل مش محمّل."); return; }
-    var ov = document.createElement("div");
-    ov.className = "ov";
-    ov.innerHTML = '<div class="ocard" style="max-height:96vh"><div class="ohead"><b>ورقة أمر الشغل — PDF</b><button type="button" class="x" data-close="1">✕</button></div>' +
-      '<div class="obody" style="padding:0"><iframe id="pdfFrame" style="width:100%;height:68vh;border:0;background:#fff"></iframe></div>' +
-      '<div class="ofoot" style="display:flex;gap:8px"><button type="button" class="ok" id="pdfPrint" style="flex:1">حفظ / طباعة PDF</button>' +
-      '<button type="button" class="alt" id="pdfOpen" style="flex:1">فتح في نافذة</button></div></div>';
-    document.body.appendChild(ov);
-    var html = orderPdfHtml(o);
-    var frame = ov.querySelector("#pdfFrame");
-    frame.srcdoc = html;
-    ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
-    ov.querySelector("#pdfPrint").addEventListener("click", function(){
-      try { frame.contentWindow.focus(); frame.contentWindow.print(); }
-      catch (e) { alert("المتصفح منع الطباعة. استخدم «فتح في نافذة» وبعدها طباعة."); }
-    });
-    ov.querySelector("#pdfOpen").addEventListener("click", function(){
-      var w = window.open("", "_blank");
-      if (!w) { alert("المتصفح منع فتح النافذة."); return; }
-      w.document.write(html); w.document.close(); setTimeout(function(){ try { w.print(); } catch (e) {} }, 400);
-    });
-  }
 
-  function openCarHistory(id){
-    var o = orders.filter(function(x){ return x.id === id; })[0];
-    if (!o) return;
-    var key = String(o.vehiclePlate || o.vehicle || "").trim();
-    var list = orders.filter(function(x){
-      return String(x.vehiclePlate || x.vehicle || "").trim() === key && key !== "";
-    }).sort(function(a, b){ return (Number(b.closedAtMs) || Number(b.createdAtMs) || 0) - (Number(a.closedAtMs) || Number(a.createdAtMs) || 0); });
-    var ov = document.createElement("div");
-    ov.className = "ov";
-    ov.innerHTML = '<div class="ocard">' +
-      '<div class="ohead"><b>سجل العربية: ' + esc(o.vehicle || "بدون بيانات") + '</b><button type="button" class="x" data-close="1">✕</button></div>' +
-      '<div class="obody">' +
-        (list.length ? list.map(function(x){
-          var charge = orderCharge(x);
-          var work = (x.estimate || []).map(function(l){ return l.name; }).filter(Boolean).join("، ");
-          return '<div class="part" style="display:block;padding:10px 0;border-bottom:1px solid #eef2f7">' +
-            '<b style="font-size:13px">' + (x.orderNo ? esc(x.orderNo) : '<span style="color:#b45309">بدون رقم أمر شغل</span>') + '</b>' +
-            '<div style="font-size:12px;color:#64748b">' + ts(Number(x.closedAtMs) || Number(x.createdAtMs) || 0) + ' · ' + esc(x.branchName || "بدون فرع") + ' · ' + esc(x.status === "closed" ? "مغلق" : "مفتوح") + '</div>' +
-            '<div style="font-size:12.5px">' + (work ? esc(work) : '<span style="color:#b45309">مفيش أعمال مسجلة</span>') + '</div>' +
-            '<div style="font-size:12.5px">' + (charge.missing ? '<span style="color:#b45309">' + esc(charge.text) + '</span>' : 'اتحسب: ' + esc(charge.text)) + '</div>' +
-          '</div>';
-        }).join("") : '<div class="empty">مفيش أوامر شغل تانية للعربية دي.</div>') +
-      '</div>' +
-    '</div>';
-    document.body.appendChild(ov);
-    ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
-  }
 
 
   /* ملاحظات الاستلام: المهندس بيكتبها وقت تسليم العربية، والعميل يأكد أو يطلب اتصال.
      دي غير ملاحظات الفحص تماماً. */
-  function dropoffFlags(o){
-    var d = o.dropoffDecisions || {}, n = 0;
-    Object.keys(d).forEach(function(k){ if ((d[k]||{}).status === "call") n++; });
-    return n;
-  }
-  function openDropoffEditor(id){
-    var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
-    var notes = (o.dropoffItems && o.dropoffItems.length) ? o.dropoffItems.slice() : [{ name: "" }];
-    var ov = document.createElement("div");
-    ov.className = "ov";
-    var rowsHtml = function(){
-      return notes.map(function(n, i){
-        return '<div class="erow nrow"><input data-di="' + i + '" data-df="name" placeholder="مثال: خدش في الباب الأمامي" value="' + esc(n.name || "") + '">' +
-               '<button type="button" class="rm" data-drm="' + i + '">×</button></div>';
-      }).join("");
-    };
-    ov.innerHTML = '<div class="ocard">' +
-      '<div class="ohead"><b>ملاحظات استلام السيارة</b><button type="button" class="x" data-close="1">✕</button></div>' +
-      '<div class="obody">' +
-        '<p class="parts-note">دي الملاحظات اللي العميل بيأكدها أو يطلب اتصال عليها وقت الاستلام، قبل الفحص والمقاييسة.</p>' +
-        '<div id="dropRows">' + rowsHtml() + '</div>' +
-        '<button type="button" class="ok" id="addDrop">+ ملاحظة</button>' +
-      '</div>' +
-      '<div class="ofoot"><button type="button" class="ok" id="saveDrop">حفظ وإرسال للعميل</button></div>' +
-    '</div>';
-    document.body.appendChild(ov);
-    var sync = function(){
-      notes = Array.prototype.map.call(ov.querySelectorAll("#dropRows .nrow"), function(row){
-        var n = row.querySelector('[data-df="name"]');
-        return { name: n ? n.value : "" };
-      });
-    };
-    var bind = function(){
-      ov.querySelectorAll("[data-drm]").forEach(function(b){
-        b.addEventListener("click", function(){ sync(); notes.splice(Number(b.getAttribute("data-drm")), 1); if(!notes.length) notes.push({name:""}); ov.querySelector("#dropRows").innerHTML = rowsHtml(); bind(); });
-      });
-    };
-    bind();
-    ov.querySelector("#addDrop").addEventListener("click", function(){ sync(); notes.push({ name: "" }); ov.querySelector("#dropRows").innerHTML = rowsHtml(); bind(); });
-    ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
-    ov.querySelector("#saveDrop").addEventListener("click", function(){
-      sync();
-      var clean = notes.map(function(n){ return String(n.name || "").trim(); }).filter(Boolean);
-      var fields = { dropoffItems: arr(clean.map(function(nm){ return { name: { stringValue: nm } }; })) };
-      fetch(BASE + "/work_orders/" + encodeURIComponent(id) + "?key=" + CFG.apiKey + "&updateMask.fieldPaths=dropoffItems", {
-        method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-        body: JSON.stringify({ fields: fields })
-      }).then(function(r){ if(!r.ok) throw new Error("save " + r.status); return postAudit(id, "dropoff_notes", Date.now(), staffEmail); })
-        .then(function(){ ov.remove(); return loadWorkOrders(); })
-        .then(render)
-        .catch(function(e){ alert(errText(e, "تعذر حفظ ملاحظات الاستلام")); });
-    });
-  }
 
 
   /* ---------------- الفريق: حسابات المهندسين وربطها بالفروع ----------------
@@ -963,82 +761,13 @@
     });
   }
   /* تكليف مهندس: بيتكتب في مستند خاص تحت أمر الشغل، والعميل مابيقدرش يقراه */
-  function openAssign(id){
-    var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
-    var engineers = staff.filter(function(x){ return x.role === "engineer" && x.active !== false; });
-    if (!engineers.length) { alert("مفيش حسابات مهندسين. اعمل حساب من تبويب «الفريق» الأول."); return; }
-    var ov = document.createElement("div");
-    ov.className = "ov";
-    ov.innerHTML = '<div class="ocard"><div class="ohead"><b>تكليف مهندس</b><button type="button" class="x" data-close="1">✕</button></div>' +
-      '<div class="obody">' +
-        '<p class="parts-note">التكليف بيانات داخلية: العميل مايشوفهاش، والمهندس يشوفها في أمره.</p>' +
-        engineers.map(function(e){
-          return '<div class="erow nrow"><span style="flex:1">' + esc(e.name || e.email) + ' · ' + esc(e.branchName || "") + '</span>' +
-            '<button type="button" class="ok" data-assign="' + esc(e.email) + '" style="width:auto;padding:6px 14px">تكليف</button></div>';
-        }).join("") +
-        (o.assignment ? '<p class="parts-note">مكلف حالياً: ' + esc(o.assignment.engineerName || o.assignment.engineerEmail) + ' · ' + ts(o.assignment.assignedAtMs) + '</p>' : '') +
-      '</div></div>';
-    document.body.appendChild(ov);
-    ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
-    ov.querySelectorAll("[data-assign]").forEach(function(b){
-      b.addEventListener("click", function(){
-        var email = b.getAttribute("data-assign");
-        var e = engineers.filter(function(x){ return x.email === email; })[0];
-        var fields = {
-          engineerEmail: { stringValue: e.email }, engineerName: { stringValue: e.name || e.email },
-          branchId: { stringValue: e.branchId || "" }, assignedAtMs: { integerValue: String(Date.now()) },
-          by: { stringValue: staffEmail || "" }
-        };
-        var mask = ["engineerEmail","engineerName","branchId","assignedAtMs","by"].map(function(k){ return "updateMask.fieldPaths=" + k; }).join("&");
-        fetch(BASE + "/work_orders/" + encodeURIComponent(id) + "/private/assignment?key=" + CFG.apiKey + "&" + mask, {
-          method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-          body: JSON.stringify({ fields: fields })
-        }).then(function(r){ if(!r.ok) throw new Error("assign " + r.status); ov.remove(); return loadWorkOrders(); })
-          .then(render)
-          .catch(function(err){ alert(errText(err, "تعذر التكليف")); });
-      });
-    });
-  }
 
 
   /* أمر شغل قديم من غير branchId: بعد ما تتنتشر القواعد، المهندس مش هيشوفه.
      بنضبط الفرع بإيد الموظف، ومش بنخمّنه من الاسم. */
-  function setBranch(id){
-    var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
-    var list = BRANCHES_LIST.map(function(b, i){ return (i+1) + ") " + b.name; }).join("\n");
-    var pick = prompt("اختار فرع أمر الشغل:\n" + list, "1");
-    if (pick === null) return;
-    var idx = parseInt(String(pick).trim(), 10) - 1;
-    var br = BRANCHES_LIST[idx];
-    if (!br) { alert("اختيار غير صحيح. اكتب رقم من 1 لـ " + BRANCHES_LIST.length + "."); return; }
-    var fields = { branchId: { stringValue: br.id }, branchName: { stringValue: br.name } };
-    fetch(BASE + "/work_orders/" + encodeURIComponent(id) + "?key=" + CFG.apiKey + "&updateMask.fieldPaths=branchId&updateMask.fieldPaths=branchName", {
-      method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-      body: JSON.stringify({ fields: fields })
-    }).then(function(r){ if(!r.ok) throw new Error("branch " + r.status); return postAudit(id, "branch_set", Date.now(), staffEmail); })
-      .then(function(){ return loadWorkOrders(); })
-      .then(render)
-      .catch(function(e){ alert(errText(e, "تعذر ضبط الفرع")); });
-  }
 
 
   /* وصول العربية: بيتسجل بوقته مرة واحدة، وبيتفتح بيه مرحلة «وصول» لو لسه مفتوحتش */
-  function logArrival(id){
-    var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
-    if (Number(o.arrivedAtMs) > 0 && !confirm("الوصول متسجل بالفعل: " + ts(o.arrivedAtMs) + ". تسجيله من تاني؟")) return;
-    var now = Date.now();
-    var st = (o.stages || []).slice().sort(function(a,b){ return (Number(a.atMs)||0)-(Number(b.atMs)||0); });
-    var hasArrived = st.some(function(x){ return x.stage === "arrived"; });
-    if (!hasArrived) st.push({ stage: "arrived", atMs: now });
-    var fields = { arrivedAtMs: { integerValue: String(now) }, stages: stagePayload(st) };
-    fetch(BASE + "/work_orders/" + encodeURIComponent(id) + "?key=" + CFG.apiKey + "&updateMask.fieldPaths=arrivedAtMs&updateMask.fieldPaths=stages", {
-      method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-      body: JSON.stringify({ fields: fields })
-    }).then(function(r){ if(!r.ok) throw new Error("arrival " + r.status); return postAudit(id, hasArrived ? "arrival_time" : "arrived", now, staffEmail); })
-      .then(function(){ return loadWorkOrders(); })
-      .then(render)
-      .catch(function(e){ alert(errText(e, "تعذر تسجيل وصول العربية")); });
-  }
 
 
   /* ---------------- الخدمات وأسعار جدول الصيانة ----------------
@@ -1386,59 +1115,15 @@
   }
 
   function render(){
-    var list = $("list");
-    if (filter === "board"){ renderBoard(); return; }
-    if (filter === "queue"){ renderQueue(); return; }
-    if (filter === "workorders"){ renderOrders(); return; }
-    var shown = filter === "all" ? rows : rows.filter(function(r){ return r.status === filter; });
-    if (!shown.length){ list.innerHTML = '<div class="empty">مفيش حجوزات في القسم ده.</div>'; return; }
-    list.innerHTML = shown.map(function(r){
-      var earlier = rows.filter(function(x){ return x.phone && x.phone === r.phone; }).length - 1;
-      var chip = {new:"جديد", accepted:"مقبول", declined:"مرفوض", rescheduled:"ميعاد بديل", no_show:"لم يحضر — لاغي", noshow:"لم يحضر — لاغي"}[r.status] || r.status;
-      return '<div class="card">' +
-        '<div class="row"><div><div class="name">' + esc(r.name || "بدون اسم") + '</div>' +
-        '<div class="phone"><a href="tel:' + esc(r.phone) + '" style="color:inherit">' + esc(r.phone) + '</a></div></div>' +
-        '<span class="chip ' + esc(r.status) + '">' + esc(chip) + '</span></div>' +
-        '<div class="meta">' +
-          '<div>' + esc(r.vehicle || "—") + (r.chassis ? ' · شاسيه ' + esc(r.chassis) : "") + '</div>' +
-          '<div>' + esc(r.service || "—") + ' · ' + (String(r.branch||"").indexOf("فرع") === 0 ? esc(r.branch) : 'فرع ' + esc(r.branch || "—")) +
-            (!r.branchId ? ' <span class="chip new">بدون فرع — المهندس مش هيشوفه</span>' : '') + '</div>' +
-          (r.claimedBy ? '<div style="color:#166534">مستلم: ' + esc(r.claimedByName || r.claimedBy) + (r.claimedAtMs ? ' · ' + ts(r.claimedAtMs) : '') + '</div>' : '') +
-          '<div>' + esc(fmtDate(r.date)) + (r.time ? ' · ' + esc(r.time) : "") + ' · ' + ago(r.createdAtMs) + '</div>' +
-          (r.notes ? '<div>ملاحظات: ' + esc(r.notes) + '</div>' : "") +
-        '</div>' +
-        (r.consumables && r.consumables.length
-          ? '<div class="parts"><div class="parts-h">مستهلكات مطلوبة (' + r.consumables.length + ') — السعر يتحدد من الفرع</div>' +
-            r.consumables.map(function(p){
-              var rawNote = (p.raw && p.raw !== p.name) ? '<div style="font-size:11px;color:#64748b">في القايمة: ' + esc(p.raw) + '</div>' : '';
-              return '<div class="part"><span>' + esc(p.name) + rawNote + '</span><em>' + esc(p.unit) + '</em></div>';
-            }).join("") +
-            '<div class="parts-note">الموظف يراجع القطع ويحدد سعرها قبل ما تتضاف للتقدير.</div></div>'
-          : "") +
-        (function(){
-          if (!r.slotAtMs) return "";
-          var graceEnd = r.slotAtMs + (r.graceMinutes || 30) * 60000;
-          if (r.status === "no_show" || r.status === "noshow") {
-            return '<div class="grace late">لاغي — لم يحضر. اتسجل ' + (r.noShowAtMs ? ts(r.noShowAtMs) : "") + (r.noShowBy ? ' بواسطة ' + esc(r.noShowBy) : '') + '</div>';
-          }
-          if (Date.now() > graceEnd) {
-            return '<div class="grace late">فات وقت السماح (' + (r.graceMinutes || 30) + ' دقيقة بعد الموعد) — تقدر تسجله «لم يحضر — لاغي».</div>';
-          }
-          return '<div class="grace ok">داخل وقت السماح لحد ' + ts(graceEnd) + '</div>';
-        })() +
-        '<div class="actions">' +
-          (((r.status === "new" || r.status === "accepted" || r.status === "rescheduled") && r.slotAtMs && Date.now() > r.slotAtMs + (r.graceMinutes || 30) * 60000)
-            ? '<button class="no" data-act="noshow" data-id="' + r.id + '">لم يحضر — لاغي</button>' : '') +
-          (r.status === "accepted" && !orderForBookingId(r.id) ? '<button class="ok" data-act="create_order" data-id="' + r.id + '">إنشاء أمر شغل</button>' : '') +
-          (!r.branchId ? '<button class="alt" data-act="setbbranch" data-id="' + r.id + '">ضبط الفرع</button>' : '') +
-          '<button class="ok" data-act="accepted" data-id="' + r.id + '">قبول</button>' +
-          '<button class="alt" data-act="rescheduled" data-id="' + r.id + '">ميعاد بديل</button>' +
-          '<button class="no" data-act="declined" data-id="' + r.id + '">رفض</button>' +
-          '<button class="alt" data-act="delete" data-id="' + r.id + '">حذف</button>' +
-        '</div>' +
-        (earlier > 0 ? '<div class="history">عميل متكرر · ' + earlier + ' حجز قبل كده</div>' : '') +
-      '</div>';
-    }).join("");
+    /* التبويبات: الحجوزات + المنشورات + الفريق + الخدمات + الأسعار + التقييمات */
+    try{
+      if (filter === "posts"){ renderPosts(); return; }
+      if (filter === "team"){ renderTeam(); return; }
+      if (filter === "feedback"){ renderFeedback(); return; }
+      if (filter === "services"){ renderServices(); return; }
+      if (filter === "prices"){ renderPrices(); return; }
+    }catch(e){}
+    renderBoard();
   }
 
   /* ---------------- شاشة المهندس ----------------
@@ -1446,142 +1131,13 @@
      الاستلام = إنشاء أمر الشغل برقم مستند = رقم الحجز. السيرفر بيرفض التاني
      بـ ALREADY_EXISTS، فمستحيل يبقى فيه استلامين لنفس الحجز. الملكية هي نفسها
      claimedBy اللي التطبيق بيستخدمه — مش موديل تاني. */
-  function orderForBookingId(bookingId){
-    return orders.filter(function(o){ return o.bookingId === bookingId; })[0] || null;
-  }
-  function takenByBooking(){
-    var m = {};
-    orders.forEach(function(o){ if (o.bookingId && !m[o.bookingId]) m[o.bookingId] = o; });
-    return m;
-  }
-  function openQueueRows(){
-    var taken = takenByBooking();
-    var dead = { declined:1, no_show:1, noshow:1, cancelled:1, canceled:1 };
-    return rows.filter(function(r){
-      if (r.branchId !== ME.branchId) return false;
-      if (dead[r.status]) return false;
-      return !taken[r.id];
-    }).sort(function(a,b){ return (Number(b.createdAtMs)||0) - (Number(a.createdAtMs)||0); });
-  }
   function waLink(phone){
     var d = String(phone || "").replace(/[^0-9]/g, "");
     if (d.charAt(0) === "0") d = "20" + d.slice(1);
     return "https://wa.me/" + d;
   }
-  function queueCard(r){
-    var car = [r.brand, r.model].filter(Boolean).join(" ") || r.vehicle || "—";
-    var facts = [];
-    if (r.vehicleYear) facts.push("موديل " + r.vehicleYear);
-    if (r.chassis) facts.push("شاسيه " + r.chassis);
-    if (r.km) facts.push(r.km + " كم");
-    var maint = (r.maintenanceItems || []).map(function(m){ return m.name + (m.intervalKm ? " (كل " + m.intervalKm + " كم)" : ""); });
-    return '<div class="card">' +
-      '<div class="row"><div><div class="name">' + esc(r.name || "بدون اسم") + '</div>' +
-      '<div class="phone"><a href="tel:' + esc(r.phone) + '" style="color:inherit">' + esc(r.phone) + '</a></div></div>' +
-      '<span class="chip new">' + esc(r.code || "حجز") + '</span></div>' +
-      '<div class="meta">' +
-        '<div><b>' + esc(car) + '</b>' + (facts.length ? ' · ' + esc(facts.join(" · ")) : '') + '</div>' +
-        '<div>' + esc(r.service || "—") + ' · ' + esc(fmtDate(r.date)) + (r.time ? ' · ' + esc(r.time) : "") + '</div>' +
-        '<div>' + esc(r.branchName || r.branch || ME.branchName) + ' · ' + ago(r.createdAtMs) + '</div>' +
-        (r.notes ? '<div>شكوى العميل: ' + esc(r.notes) + '</div>' : "") +
-        (r.parts ? '<div>قطع مطلوبة: ' + esc(r.parts) + '</div>' : "") +
-      '</div>' +
-      (maint.length ? '<div class="parts"><div class="parts-h">بنود الصيانة المطلوبة</div>' +
-        maint.map(function(t){ return '<div class="part"><span>' + esc(t) + '</span></div>'; }).join("") + '</div>' : "") +
-      ((r.consumables && r.consumables.length) ? '<div class="parts"><div class="parts-h">مستهلكات طلبها العميل (' + r.consumables.length + ')</div>' +
-        r.consumables.map(function(p){
-          return '<div class="part"><span>' + esc(p.name) + ((p.raw && p.raw !== p.name) ? '<div style="font-size:11px;color:#64748b">في القايمة: ' + esc(p.raw) + '</div>' : "") + '</span><em>' + esc(p.unit) + '</em></div>';
-        }).join("") + '</div>' : "") +
-      '<div class="actions">' +
-        '<button class="ok" data-act="claim" data-id="' + esc(r.id) + '">استلم الحجز</button>' +
-        (r.phone ? '<a class="btn" style="width:auto;padding:11px 14px;text-decoration:none;text-align:center;font-size:13.5px" href="' + esc(waLink(r.phone)) + '" target="_blank" rel="noopener">واتساب</a>' : "") +
-      '</div>' +
-      '<div class="history">لما تستلمه بيختفي من قوايم باقي مهندسين الفرع.</div>' +
-    '</div>';
-  }
-  function renderQueue(){
-    var list = $("list");
-    if (!ME.branchId){
-      list.innerHTML = '<div class="empty"><b>حسابك مش مربوط بفرع</b>الإدارة لازم تحدد فرعك في تبويب «الفريق». لحد ما يحصل ده مفيش حجوزات هتظهر.</div>';
-      return;
-    }
-    var open = openQueueRows();
-    if (!open.length){
-      list.innerHTML = '<div class="empty"><b>مفيش حجوزات جديدة في ' + esc(ME.branchName || "فرعك") + '</b>أي حجز جديد يتحدد على فرعك بيظهر هنا لوحده.</div>';
-      return;
-    }
-    list.innerHTML = open.map(queueCard).join("");
-  }
   /* الاستلام: إنشاء أمر الشغل برقم مستند = رقم الحجز. لو اتنين ضغطوا في نفس
      اللحظة، واحد بس بياخد 200 والتاني 409. */
-  function claimBooking(bookingId){
-    var r = rows.filter(function(x){ return x.id === bookingId; })[0];
-    if (!r) return Promise.reject(new Error("الحجز مش موجود — حدّث القايمة"));
-    var now = Date.now();
-    var fields = {
-      orderNo: { stringValue: "" },
-      bookingId: { stringValue: r.id },
-      bookingCode: { stringValue: r.code || "" },
-      customerUid: { stringValue: r.uid || "" },
-      customerName: { stringValue: r.name || "" },
-      phone: { stringValue: r.phone || "" },
-      vehicle: { stringValue: r.vehicle || "" },
-      vehicleId: { stringValue: r.vehicleId || "" },
-      branchName: { stringValue: r.branchName || r.branch || ME.branchName || "" },
-      branchId: { stringValue: r.branchId || ME.branchId || "" },
-      typeLabel: { stringValue: r.service || "" },
-      date: { stringValue: r.date || "" },
-      slot: { stringValue: r.time || "" },
-      slotAtMs: { integerValue: String(r.slotAtMs || 0) },
-      graceMinutes: { integerValue: String(r.graceMinutes || 30) },
-      closeHour: { integerValue: "18" },
-      brand: { stringValue: r.brand || "" },
-      model: { stringValue: r.model || "" },
-      catalogModel: { stringValue: r.catalogModel || "" },
-      vehicleYear: { stringValue: r.vehicleYear || "" },
-      vehiclePlate: { stringValue: r.chassis || "" },
-      chassis: { stringValue: r.chassis || "" },
-      km: { stringValue: r.km || "" },
-      complaint: { stringValue: r.notes || "" },
-      parts: { stringValue: r.parts || "" },
-      maintenanceItems: arr((r.maintenanceItems || []).map(function(m){ return { name: { stringValue: m.name || "" }, intervalKm: { stringValue: String(m.intervalKm || "") } }; })),
-      maintenanceIntervalKm: { stringValue: String(r.maintenanceIntervalKm || "") },
-      status: { stringValue: "open" },
-      approved: { booleanValue: false },
-      createdAtMs: { integerValue: String(now) },
-      claimedBy: { stringValue: ME.email },
-      claimedByName: { stringValue: ME.name || ME.email },
-      claimedAtMs: { integerValue: String(now) },
-      consumables: arr((r.consumables || []).map(function(p){ return { name: { stringValue: p.name }, unit: { stringValue: p.unit }, raw: { stringValue: p.raw || "" }, needsQuote: { booleanValue: true } }; })),
-      stages: arr([{ stage: { stringValue: "new" }, atMs: { integerValue: String(now) } }])
-    };
-    return fetch(BASE + "/work_orders?key=" + CFG.apiKey + "&documentId=" + encodeURIComponent(r.id), {
-      method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-      body: JSON.stringify({ fields: fields })
-    }).then(function(res){
-      if (res.status === 409) { var e = new Error("taken"); e.taken = true; throw e; }
-      if (!res.ok) throw new Error("claim " + res.status);
-      return res.json();
-    }).then(function(){
-      /* الحجز نفسه: مقبول + مين استلمه، عشان لوحة الإدارة تشوفها */
-      var bf = {
-        status: { stringValue: "accepted" }, decidedAtMs: { integerValue: String(now) },
-        claimedBy: { stringValue: ME.email }, claimedByName: { stringValue: ME.name || ME.email },
-        claimedAtMs: { integerValue: String(now) }
-      };
-      var mask = ["status","decidedAtMs","claimedBy","claimedByName","claimedAtMs"].map(function(f){ return "updateMask.fieldPaths=" + f; }).join("&");
-      return fetch(BASE + "/bookings/" + encodeURIComponent(r.id) + "?key=" + CFG.apiKey + "&" + mask, {
-        method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-        body: JSON.stringify({ fields: bf })
-      }).catch(function(){ return null; });
-    }).then(function(){
-      /* حالة الحجز اللي تطبيق العميل بيقراها: مقبول. من غير أي اسم أو بيانات داخلية. */
-      return fetch(BASE + "/booking_status/" + encodeURIComponent(r.id) + "?key=" + CFG.apiKey + "&updateMask.fieldPaths=status", {
-        method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-        body: JSON.stringify({ fields: { status: { stringValue: "accepted" } } })
-      }).catch(function(){ return null; });
-    });
-  }
 
   function setTabs(name){
     filter = name;
@@ -1604,147 +1160,6 @@
       .catch(function(e){ alert(errText(e, "تعذر ضبط فرع الحجز")); });
   }
 
-  function renderOrders(){
-    var list = $("list");
-    /* المهندس بيشوف الأوامر اللي استلمها هو بس. الإدارة بتشوف الكل. */
-    var shownOrders = isEngineer() ? orders.filter(function(o){ return (o.claimedBy || "") === ME.email; }) : orders;
-    if (!shownOrders.length){ list.innerHTML = '<div class="empty">' + (isEngineer() ? 'مفيش شغل باسمك لسه. استلم حجز من «حجوزات فرعي».' : 'مفيش أوامر شغل لسه. اقبل حجز وأنشئ منه أمر شغل.') + '</div>'; return; }
-    list.innerHTML = shownOrders.map(function(o){
-      var st = o.stages.slice().sort(function(a,b){ return (Number(a.atMs)||0)-(Number(b.atMs)||0); });
-      var last = st.length ? st[st.length-1] : null;
-      var nextIdx = last ? stageIndex(last.stage)+1 : 0;
-      var next = nextIdx < STAGES.length ? STAGES[nextIdx] : null;
-      var closed = o.status === "closed";
-      var now = Date.now();
-      var totalMs = st.length > 1 ? (Number(last.atMs)||now) - (Number(st[0].atMs)||now) : 0;
-      /* كل مرحلة: وقتها، اللي عملها، والوقت اللي قعدته قبل الانتقال اللي بعدها.
-         «تنفيذ الخدمة» مرحلة واحدة ممكن تتقطع بسبب انتظار قطع غيار،
-         فالتكرار بيظهر «استكمال التنفيذ» والوقت بيتحسب مجموع من غير الانتظار. */
-      var seen = {};
-      var execTotal = 0;
-      var rows = st.map(function(x, i){
-        var nxt = st[i+1];
-        var span = nxt ? (Number(nxt.atMs) - Number(x.atMs)) : (closed ? 0 : (now - Number(x.atMs)));
-        var isCurrent = i === st.length-1;
-        seen[x.stage] = (seen[x.stage] || 0) + 1;
-        var label = stageLabel(x.stage);
-        if (x.stage === "in_progress" && seen[x.stage] > 1) {
-          var prevKey = st[i-1] ? st[i-1].stage : "";
-          label = prevKey === "waiting_parts" ? "استكمال التنفيذ بعد قطع الغيار" : "استكمال التنفيذ";
-        }
-        if (x.stage === "waiting_parts" && o.waitingFor) label = "انتظار: " + o.waitingFor;
-        if (x.stage === "in_progress" && span > 0) execTotal += span;
-        return '<div class="tl' + (isCurrent && !closed ? ' now' : '') + '">' +
-          '<span class="tl-dot"></span>' +
-          '<span class="tl-name">' + esc(label) + '</span>' +
-          '<span class="tl-meta">' + ts(x.atMs) + (function(){ var who = x.by || ((o.audit || {})[x.stage + "@" + Number(x.atMs)]) || ""; return who ? ' · ' + esc(who) : ''; })() + '</span>' +
-          '<span class="tl-span">' + (nxt ? 'استغرقت ' : (closed ? 'انتهى' : 'شغّال من ')) + (span > 0 ? dur(Number(x.atMs), Number(x.atMs)+span) : '—') + '</span>' +
-        '</div>';
-      }).join("");
-      /* أطول مرحلة انتظار */
-      var longest = null;
-      st.forEach(function(x,i){
-        var nxt = st[i+1]; if (!nxt) return;
-        var span = Number(nxt.atMs) - Number(x.atMs);
-        if (!longest || span > longest.span) longest = { stage: x.stage, span: span };
-      });
-      return '<div class="card">' +
-        '<div class="row"><div><div class="name">' + (o.orderNo ? esc(o.orderNo) : '<span style="color:#b45309">بدون رقم أمر شغل</span>') + '</div>' +
-        '<div class="phone">' + esc(o.customerName || "") + (o.phone ? ' · <a href="tel:'+esc(o.phone)+'" style="color:inherit">'+esc(o.phone)+'</a>' : '') + '</div></div>' +
-        '<span class="chip ' + (closed ? "accepted" : "new") + '">' + (closed ? "مغلق" : "مفتوح") + '</span></div>' +
-        (Number(o.arrivedAtMs) > 0 ? '<div style="margin-top:6px;font-size:12px;color:#0f2a4a">العربية وصلت: ' + ts(o.arrivedAtMs) + '</div>' : '') +
-        (!o.branchId ? '<div style="margin-top:6px"><span class="chip" style="background:#fffbeb;color:#92400e">بدون فرع — المهندس مش هيشوف الأمر</span></div>' : '') +
-        (dropoffFlags(o) ? '<div style="margin-top:6px"><span class="chip declined">عميل طلب اتصال (' + dropoffFlags(o) + ')</span></div>' : '') +
-        (o.assignment ? '<div style="margin-top:6px;font-size:12px;color:#475569">المهندس المكلف: ' + esc(o.assignment.engineerName || o.assignment.engineerEmail) + ' · ' + ts(o.assignment.assignedAtMs) + '</div>' : '') +
-        (o.claimedBy ? '<div style="margin-top:6px;font-size:12px;color:#166534">مستلم: ' + esc(o.claimedByName || o.claimedBy) + (o.claimedAtMs ? ' · ' + ts(o.claimedAtMs) : '') + '</div>' : '') +
-        '<div class="meta"><div>' + esc(o.vehicle || "—") + ' · ' + esc(o.branchName || "—") + '</div>' +
-        '<div>' + esc(o.typeLabel || "—") + (o.slot ? ' · استلام العربية ' + esc(o.slot) : '') + (o.km ? ' · ' + esc(o.km) + ' كم' : '') + '</div>' +
-        '<div>المرحلة الحالية: <b>' + esc(last ? stageLabel(last.stage) : "—") + '</b>' + (last ? ' · ' + esc(last.by||"") : '') + '</div>' +
-        '<div>الوقت من الاستلام لحد دلوقتي: <b>' + (totalMs ? dur(Number(st[0].atMs), Number(last.atMs)||now) : "—") + '</b>' +
-          (longest ? ' · أطول مرحلة: ' + esc(longest.stage === 'waiting_parts' && o.waitingFor ? 'انتظار ' + o.waitingFor : stageLabel(longest.stage)) + ' ' + spanText(longest.span) : '') + '</div>' +
-        '<div>إجمالي تنفيذ الخدمة: <b>' + spanText(execTotal) + '</b>' +
-          ((o.waitingFor || st.some(function(x){ return x.stage === "waiting_parts"; })) ? ' (الانتظار مش محسوب)' : '') + '</div>' +
-        '</div>' +
-        '<div class="parts"><div class="parts-h">بيانات الحجز' + (o.bookingCode ? ' · ' + esc(o.bookingCode) : '') + '</div>' +
-          '<div class="part"><span>العميل</span><em>' + esc(o.customerName || '—') + '</em></div>' +
-          (o.phone ? '<div class="part"><span>الموبايل</span><em><a href="tel:' + esc(o.phone) + '" style="color:inherit">' + esc(o.phone) + '</a></em></div>' : '') +
-          '<div class="part"><span>العربية</span><em>' + esc(o.vehicle || '—') + '</em></div>' +
-          '<div class="part"><span>الخدمة</span><em>' + esc(o.typeLabel || '—') + '</em></div>' +
-          ((o.date || o.slot) ? '<div class="part"><span>الموعد</span><em>' + esc(fmtDate(o.date)) + (o.slot ? ' · ' + esc(o.slot) : '') + '</em></div>' : '') +
-          (o.complaint ? '<div class="part"><span>شكوى العميل</span><em>' + esc(o.complaint) + '</em></div>' : '') +
-          (o.parts ? '<div class="part"><span>قطع مطلوبة</span><em>' + esc(o.parts) + '</em></div>' : '') +
-          ((o.maintenanceItems && o.maintenanceItems.length) ? o.maintenanceItems.map(function(m){ return '<div class="part"><span>بند صيانة</span><em>' + esc(m.name) + (m.intervalKm ? ' · ' + esc(m.intervalKm) + ' كم' : '') + '</em></div>'; }).join('') : '') +
-        '</div>' +
-        '<div class="timeline">' + rows + '</div>' +
-        ((o.dropoffItems && o.dropoffItems.length) ? '<div style="margin-top:8px"><b style="font-size:12.5px">ملاحظات الاستلام</b>' +
-          o.dropoffItems.map(function(it, i){
-            var d = (o.dropoffDecisions || {})[String(i)] || (o.dropoffDecisions || {})[i];
-            var st = d ? (d.status === 'confirmed' ? '<span style="color:#166534">موافقة ' + ts(d.atMs) + '</span>' : '<span style="color:#9f1239">طلب اتصال ' + ts(d.atMs) + '</span>') : '<span style="color:#92400e">مستني تأكيد العميل</span>';
-            return '<div class="part"><span>' + esc(it.name) + ' — ' + st + '</span><em>' + (d && d.status === 'call' ? 'اتصل بالعميل' : '') + '</em></div>';
-          }).join("") + '</div>' : '') +
-        ((o.inspectionItems && o.inspectionItems.length) ? '<div style="margin-top:8px"><b style="font-size:12.5px">ملاحظات الفحص — قرار العميل</b>' +
-          o.inspectionItems.map(function(it, i){
-            var d = (o.noteDecisions || {})[String(i)] || (o.noteDecisions || {})[i];
-            var st = d ? (d.status === 'accepted' ? '<span style="color:#166534">موافق ' + ts(d.atMs) + '</span>' : '<span style="color:#9f1239">مرفوض ' + ts(d.atMs) + '</span>') : '<span style="color:#92400e">مستني قرار العميل</span>';
-            return '<div class="part"><span>' + esc(it.name) + ' — ' + st + '</span><em>' + (d && d.status === 'rejected' ? 'مرفوض' : '') + '</em></div>';
-          }).join("") + '</div>' : '') +
-        (o.inspectionNotes ? '<div class="notes"><b>ملاحظة عامة (بدون موافقة/رفض):</b> ' + esc(o.inspectionNotes) + '</div>' : '') +
-        ((o.estimate && o.estimate.length) ? '<div class="est"><div class="parts-h">المقايسة (' + o.estimate.length + ' بند)</div>' +
-          o.estimate.map(function(e, i){
-            var d = (o.lineDecisions || {})[String(i)] || (o.lineDecisions || {})[i];
-            var state = d ? (d.status === 'accepted' ? '<span style="color:#166534">موافق ' + ts(d.atMs) + '</span>' : '<span style="color:#9f1239">مرفوض ' + ts(d.atMs) + '</span>') : '<span style="color:#92400e">مستني قرار العميل</span>';
-            return '<div class="part"><span>' + esc(e.name) + (e.validUntil ? ' <small style="color:#64748b">· ساري لحد ' + esc(fmtDate(e.validUntil)) + '</small>' : '') + ' — ' + state + '</span><em>' + (Number(e.price)>0 ? Number(e.price).toLocaleString("en-US") + ' ج' : '—') + '</em></div>';
-          }).join("") +
-          (function(){
-            var mats = 0, labour = 0, parts = 0;
-            o.estimate.forEach(function(l){
-              var n = String(l.name || ""), p = Number(l.price) || 0;
-              if (/مصنعية/.test(n)) labour += p;
-              else if (/مواد|خامات/.test(n)) mats += p;
-              else parts += p;
-            });
-            var grand = parts + mats + labour;
-            return '<div class="part sub"><span>إجمالي قطع الغيار</span><em>' + parts.toLocaleString("en-US") + ' ج</em></div>' +
-                   '<div class="part sub"><span>المواد والخامات</span><em>' + mats.toLocaleString("en-US") + ' ج</em></div>' +
-                   '<div class="part sub"><span>مصاريف الصيانة</span><em>' + labour.toLocaleString("en-US") + ' ج</em></div>' +
-                   '<div class="part total"><span>إجمالي الصيانة</span><em>' + grand.toLocaleString("en-US") + ' ج</em></div>';
-          })() +
-          '<div class="part total"><span>إجمالي البنود اللي وافق عليها العميل</span><em>' + Number(o.estimate.reduce(function(a,b,i){
-             var d = (o.lineDecisions || {})[String(i)] || (o.lineDecisions || {})[i];
-             return a + (d && d.status === 'accepted' ? (Number(b.price)||0) : 0);
-           },0)).toLocaleString("en-US") + ' ج</em></div>' +
-          '<div class="part"><span>إجمالي كل البنود</span><em>' + Number(o.estimate.reduce(function(a,b){ return a + (Number(b.price)||0); },0)).toLocaleString("en-US") + ' ج</em></div>' +
-          (o.customerDecision
-            ? (o.customerDecision.status === "approved"
-                ? '<div class="grace ok">العميل وافق ' + ts(o.customerDecision.atMs) + '</div>'
-                : '<div class="grace late">العميل رفض ' + ts(o.customerDecision.atMs) + (o.customerDecision.reason ? ' - ' + esc(o.customerDecision.reason) : '') + '</div>')
-            : '<div class="grace">مستني رد العميل على المقايسة</div>') +
-          '</div>' : '') +
-        ((o.consumables && o.consumables.length) ?
-          '<div class="parts"><div class="parts-h">مستهلكات على أمر الشغل (' + o.consumables.length + ')</div>' +
-          o.consumables.map(function(pp, i){
-            var d = (o.consumableDecisions || {})[String(i)] || (o.consumableDecisions || {})[i];
-            var dec = d ? (d.status === 'accepted' ? '<div style="font-size:11px;color:#166534">موافق ' + ts(d.atMs) + '</div>' : '<div style="font-size:11px;color:#9f1239">مرفوض ' + ts(d.atMs) + '</div>') : '<div style="font-size:11px;color:#92400e">مستني قرار العميل</div>';
-            return '<div class="part"><span>' + esc(pp.name) + ((pp.raw && pp.raw !== pp.name) ? '<div style="font-size:11px;color:#64748b">في القايمة: ' + esc(pp.raw) + '</div>' : '') + dec + '</span><em>' + esc(pp.unit) + '</em>' +
-            '<input class="price" data-price="' + i + '" inputmode="decimal" placeholder="سعر القطعة" value="' + esc(pp.price || "") + '"' + (closed ? ' disabled' : '') + '>' +
-            '<input class="price" data-labour="' + i + '" inputmode="decimal" placeholder="مصنعية المستهلكات" value="' + esc(pp.labour || "") + '"' + (closed ? ' disabled' : '') + '></div>';
-          }).join("") +
-          (closed ? '' : '<button class="ok" data-act="saveprices" data-id="' + o.id + '" style="margin-top:8px">حفظ أسعار المستهلكات</button>') +
-          '</div>' : '') +
-        '<div class="actions">' +
-          (!closed && next ? '<button class="ok" data-act="advance" data-id="' + o.id + '" data-stage="' + next[0] + '">' + esc(next[1]) + '</button>' : '') +
-          (isEngineer() ? '' : '<button class="alt" data-act="setno" data-id="' + o.id + '">' + (o.orderNo ? 'تغيير رقم أمر الشغل' : 'إدخال رقم أمر الشغل') + '</button>') +
-          '<button class="ok" data-act="pdf" data-id="' + o.id + '">تنزيل PDF</button>' +
-          '<button class="alt" data-act="carhistory" data-id="' + o.id + '">سجل العربية</button>' +
-          (!o.branchId && !isEngineer() ? '<button class="alt" data-act="setbranch" data-id="' + o.id + '">ضبط الفرع</button>' : '') +
-          (!closed ? '<button class="alt" data-act="arrival" data-id="' + o.id + '">' + (Number(o.arrivedAtMs) > 0 ? 'تعديل وقت الوصول' : 'تسجيل وصول العربية') + '</button>' : '') +
-          (isEngineer() ? '' : '<button class="alt" data-act="assign" data-id="' + o.id + '">' + (o.assignment ? 'تغيير المهندس' : 'تكليف مهندس') + '</button>') +
-          (!closed ? '<button class="alt" data-act="dropoff" data-id="' + o.id + '">ملاحظات الاستلام</button>' : '') +
-          (!closed ? '<button class="alt" data-act="estimate" data-id="' + o.id + '">ملاحظات الفحص والمقايسة</button>' : '') +
-          (!closed && !isEngineer() ? '<button class="alt" data-act="close" data-id="' + o.id + '">إغلاق واعتماد</button>' : '') +
-        '</div></div>';
-    }).join("");
-  }
 
   /* رسالة واضحة بدل «تعذر» المبهمة */
   /* كل رفض من السيرفر لازم يقول سببه بالعربي، ومفيش رسالة خام بتوصل للموظف لوحدها.
@@ -1762,274 +1177,12 @@
     return (what || "تعذر الحفظ") + " (التفاصيل: " + m + ")";
   }
 
-  function orderNoTaken(no, exceptId){
-    var t = String(no || "").trim().toLowerCase();
-    if (!t) return false;
-    return orders.some(function(o){ return o.id !== exceptId && String(o.orderNo || "").trim().toLowerCase() === t; });
-  }
 
-  function setOrderNo(id){
-    var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
-    var v = prompt("رقم أمر الشغل من المركز:", o.orderNo || "");
-    if (v === null) return;
-    v = String(v || "").trim();
-    if (v && orderNoTaken(v, id)) { alert("الرقم «" + v + "» مستخدم في أمر تاني."); return; }
-    var fields = { orderNo: { stringValue: v } };
-    return fetch(BASE + "/work_orders/" + id + "?updateMask.fieldPaths=orderNo", { method:"PATCH",
-      headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
-      body: JSON.stringify({ fields: fields }) })
-      .then(function(r){ if(!r.ok) throw new Error("orderNo "+r.status); return loadWorkOrders(); })
-      .then(render)
-      .catch(function(e){ alert(errText(e, "تعذر حفظ رقم أمر الشغل")); });
-  }
 
-  function createOrder(bookingId){
-    var r = rows.filter(function(x){ return x.id === bookingId; })[0];
-    if (!r) return;
-    /* حجز له أمر شغل بالفعل (المهندس استلمه) — مفيش أمر تاني لنفس الحجز. */
-    if (orderForBookingId(r.id)) { alert("الحجز ده له أمر شغل بالفعل — شوفه في تبويب «أوامر الشغل»."); return; }
-    var now = Date.now();
-    var typed = prompt("رقم أمر الشغل من المركز (سيبه فاضي لو هتكتبه بعدين):", "");
-    if (typed === null) return;
-    typed = String(typed || "").trim();
-    var no = typed;
-    if (typed && orderNoTaken(typed)) { alert("رقم أمر الشغل «" + typed + "» مستخدم بالفعل في أمر تاني. اختار رقم مختلف."); return; }
-    var fields = {
-      orderNo: { stringValue: no || "" },
-      bookingId: { stringValue: r.id },
-      customerUid: { stringValue: r.uid || "" },
-      customerName: { stringValue: r.name || "" },
-      phone: { stringValue: r.phone || "" },
-      vehicle: { stringValue: r.vehicle || "" },
-      vehicleId: { stringValue: r.vehicleId || "" },
-      branchName: { stringValue: r.branch || "" },
-      branchId: { stringValue: r.branchId || "" },
-      typeLabel: { stringValue: r.service || "" },
-      date: { stringValue: r.date || "" },
-      /* المواعيد وأوقات التسليم بتيجي من الحجز، مش بتتكتب تاني */
-      slot: { stringValue: r.time || "" },
-      slotAtMs: { integerValue: String(r.slotAtMs || 0) },
-      graceMinutes: { integerValue: String(r.graceMinutes || 30) },
-      closeHour: { integerValue: "18" },
-      /* بيانات العربية زي ما العميل كتبها */
-      brand: { stringValue: r.brand || "" },
-      model: { stringValue: r.model || "" },
-      catalogModel: { stringValue: r.catalogModel || "" },
-      vehicleYear: { stringValue: r.vehicleYear || "" },
-      vehiclePlate: { stringValue: r.chassis || "" },
-      chassis: { stringValue: r.chassis || "" },
-      km: { stringValue: r.km || "" },
-      complaint: { stringValue: r.notes || "" },
-      status: { stringValue: "open" },
-      approved: { booleanValue: false },
-      createdAtMs: { integerValue: String(now) },
-      consumables: arr((r.consumables || []).map(function(p){ return { name: { stringValue: p.name }, unit: { stringValue: p.unit }, needsQuote: { booleanValue: true } }; })),
-      stages: arr([{ stage: { stringValue: "received" }, atMs: { integerValue: String(now) } }])
-    };
-    return fetch(BASE + "/work_orders", { method:"POST", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
-      body: JSON.stringify({ fields: fields }) })
-      .then(function(res){ if(!res.ok) throw new Error("create "+res.status); return res.json(); })
-      .then(function(){ filter = "workorders"; Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function(x){ x.setAttribute("aria-pressed", String(x.getAttribute("data-filter")==="workorders")); }); return loadWorkOrders(); })
-      .then(render)
-      .catch(function(e){ alert(errText(e, "تعذر إنشاء أمر الشغل")); });
-  }
 
-  function openEstimateEditor(id){
-    var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
-    var ov = document.createElement("div");
-    ov.className = "ov";
-    var lines = (o.estimate && o.estimate.length) ? o.estimate.slice() : [{ name: "", price: "" }];
-    var notes = (o.inspectionItems && o.inspectionItems.length) ? o.inspectionItems.slice() : [{ name: "" }];
-    var noteRowsHtml = function(){
-      return notes.map(function(n, i){
-        return '<div class="erow nrow"><input data-ni="' + i + '" data-nf="name" placeholder="مثال: محتاج تغيير تيل فرامل أمامي" value="' + esc(n.name||"") + '">' +
-               '<button type="button" class="rm" data-nrm="' + i + '">×</button></div>';
-      }).join("");
-    };
-    var syncNotes = function(){
-      notes = Array.prototype.map.call(ov.querySelectorAll("#noteRows .nrow"), function(row){
-        var n = row.querySelector('[data-nf="name"]');
-        return { name: n ? n.value : "" };
-      });
-    };
-    var bindNotes = function(){
-      ov.querySelectorAll("[data-nf]").forEach(function(inp){
-        inp.addEventListener("input", function(){ var i = Number(inp.getAttribute("data-ni")); notes[i].name = inp.value; });
-      });
-      ov.querySelectorAll("[data-nrm]").forEach(function(b){
-        b.addEventListener("click", function(){
-          syncNotes(); notes.splice(Number(b.getAttribute("data-nrm")), 1);
-          if (!notes.length) notes.push({ name: "" });
-          ov.querySelector("#noteRows").innerHTML = noteRowsHtml(); bindNotes();
-        });
-      });
-    };
-    var rowsHtml = function(){
-      return lines.map(function(l, i){
-        return '<div class="erow"><input data-i="' + i + '" data-f="name" placeholder="البند (مثال: زيت محرك)" value="' + esc(l.name||"") + '">' +
-               '<input data-i="' + i + '" data-f="price" inputmode="decimal" placeholder="السعر" value="' + esc(l.price||"") + '">' +
-               '<input data-i="' + i + '" data-f="validUntil" type="date" title="السعر ساري لحد" value="' + esc(l.validUntil||"") + '">' +
-               '<button type="button" class="rm" data-rm="' + i + '">×</button></div>';
-      }).join("");
-    };
-    ov.innerHTML = '<div class="ocard">' +
-      '<div class="ohead"><b>ملاحظات الفحص والمقايسة</b><button type="button" class="x" data-close="1">✕</button></div>' +
-      '<div class="obody">' +
-        '<label class="olabel">ملاحظات الفحص — كل ملاحظة قرار لوحدها للعميل</label>' +
-        '<div id="noteRows">' + noteRowsHtml() + '</div>' +
-        '<button type="button" class="ok" id="addNote">+ ملاحظة</button>' +
-        '<label class="olabel">ملاحظة عامة للعميل (معلومات بس، مفيش موافقة أو رفض)</label>' +
-        '<textarea id="estNotes" rows="2" placeholder="مثال: العربية هتتسلم آخر اليوم"></textarea>' +
-        '<label class="olabel">بنود المقايسة</label>' +
-        '<div id="estRows">' + rowsHtml() + '</div>' +
-        '<button type="button" class="ok" id="addLine">+ بند</button>' +
-        '<p class="parts-note">الإجمالي بيتحسب من البنود.</p>' +
-      '</div>' +
-      '<div class="ofoot"><button type="button" class="ok" id="saveEst">حفظ وإرسال للعميل</button></div>' +
-    '</div>';
-    ov.querySelector("#estNotes").value = o.inspectionNotes || "";
-    document.body.appendChild(ov);
-    var bindRows = function(){
-      ov.querySelectorAll("[data-f]").forEach(function(inp){
-        inp.addEventListener("input", function(){
-          var i = Number(inp.getAttribute("data-i")), f = inp.getAttribute("data-f");
-          lines[i][f] = inp.value;
-        });
-      });
-      ov.querySelectorAll("[data-rm]").forEach(function(b){
-        b.addEventListener("click", function(){
-          if (typeof syncFromDom === "function") syncFromDom();
-          lines.splice(Number(b.getAttribute("data-rm")), 1);
-          if (!lines.length) lines.push({ name: "", price: "" });
-          ov.querySelector("#estRows").innerHTML = rowsHtml(); bindRows();
-        });
-      });
-    };
-    var syncFromDom = function(){
-      var rows = ov.querySelectorAll("#estRows .erow");
-      lines = Array.prototype.map.call(rows, function(row){
-        var n = row.querySelector('[data-f="name"]'), pr = row.querySelector('[data-f="price"]'), vu = row.querySelector('[data-f="validUntil"]');
-        return { name: n ? n.value : "", price: pr ? pr.value : "", validUntil: vu ? vu.value : "" };
-      });
-    };
-    bindRows(); bindNotes();
-    ov.querySelector("#addNote").addEventListener("click", function(){ syncNotes(); notes.push({ name: "" }); ov.querySelector("#noteRows").innerHTML = noteRowsHtml(); bindNotes(); });
-    ov.querySelector("#addLine").addEventListener("click", function(){ syncFromDom(); lines.push({ name: "", price: "" }); ov.querySelector("#estRows").innerHTML = rowsHtml(); bindRows(); });
-    ov.querySelector("[data-close]").addEventListener("click", function(){ ov.remove(); });
-    ov.querySelector("#saveEst").addEventListener("click", function(){
-      var notesGeneral = ov.querySelector("#estNotes").value.trim();
-      var clean = [];
-      ov.querySelectorAll("#estRows .erow").forEach(function(row){
-        var n = row.querySelector('[data-f="name"]');
-        var pr = row.querySelector('[data-f="price"]');
-        var name = n ? String(n.value || "").trim() : "";
-        if (!name) return;
-        var vu = row.querySelector('[data-f="validUntil"]');
-        clean.push({ name: name, price: pr ? String(pr.value || "").trim() : "", validUntil: vu ? String(vu.value || "").trim() : "" });
-      });
-      syncNotes();
-      var cleanNotes = notes.map(function(n){ return String(n.name || "").trim(); }).filter(Boolean);
-      /* نفس قاعدة العميل: مصنعية واحدة بس، ومصنعية وقائية مش مع أي مصنعية قطع */
-      var isCenterLab = function(n){ return /مصنعية.*قطع من المركز/.test(n); };
-      var isCustLab = function(n){ return /مصنعية.*قطع من العميل/.test(n); };
-      var isPrevLab = function(n){ return /مصنعية.*الصيانة الوقائية/.test(n); };
-      var names = clean.map(function(l){ return l.name; });
-      var hasCenter = names.some(isCenterLab), hasCust = names.some(isCustLab), hasPrev = names.some(isPrevLab);
-      if (hasCenter && hasCust) { alert("مينفعش البندين: مصنعية (قطع من المركز) ومصنعية (قطع من العميل) في نفس المقاييسة. العميل بيدفع مصنعية واحدة بس — اختار واحدة منهم."); var sb = ov.querySelector("#saveEst"); if (sb) sb.disabled = false; return; }
-      if ((hasCenter || hasCust) && hasPrev) { alert("مصنعية الصيانة الوقائية مش بتتضاف مع مصنعية القطع. شيل واحدة منهم."); var sb = ov.querySelector("#saveEst"); if (sb) sb.disabled = false; return; }
-      var fields = {
-        inspectionItems: arr(cleanNotes.map(function(nm){ return { name: { stringValue: nm } }; })),
-        inspectionNotes: { stringValue: notesGeneral },
-        estimateAtMs: { integerValue: String(Date.now()) },
-        estimate: arr(clean.map(function(l){
-          var f = { name: { stringValue: l.name } };
-          if (l.price) f.price = { integerValue: String(parseInt(l.price, 10) || 0) };
-          if (l.validUntil) f.validUntil = { stringValue: l.validUntil };
-          return f;
-        }))
-      };
-      var mask = ["inspectionNotes","inspectionItems","estimateAtMs","estimate"].map(function(k){ return "updateMask.fieldPaths=" + k; }).join("&");
-      fetch(BASE + "/work_orders/" + id + "?" + mask, { method:"PATCH",
-        headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
-        body: JSON.stringify({ fields: fields }) })
-        .then(function(r){ if(!r.ok) throw new Error("save "+r.status); ov.remove(); return loadWorkOrders(); })
-        .then(render)
-        .catch(function(e){ alert(errText(e, "تعذر حفظ المقايسة")); });
-    });
-  }
 
-  function advanceOrder(id, stage){
-    var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
-    var st = o.stages.slice().sort(function(a,b){ return (Number(a.atMs)||0)-(Number(b.atMs)||0); });
-    var extra = null;
-    if (stage === "waiting_parts") {
-      var why = prompt("مستنيين إيه؟ (يظهر في سجل المرحلة)") || "";
-      if (why) extra = { waitingFor: { stringValue: why } };
-    }
-    var atMs = Date.now();
-    st.push({ stage: stage, atMs: atMs });
-    var payload = stagePayload(st);
-    var fields = { stages: payload };
-    var mask = "updateMask.fieldPaths=stages";
-    if (extra) { fields.waitingFor = extra.waitingFor; mask += "&updateMask.fieldPaths=waitingFor"; }
-    return fetch(BASE + "/work_orders/" + id + "?" + mask, { method:"PATCH",
-      headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
-      body: JSON.stringify({ fields: fields }) })
-      .then(function(r){ if(!r.ok) throw new Error("update "+r.status); return postAudit(id, stage, atMs, staffEmail); })
-      .then(function(){ return loadWorkOrders(); })
-      .then(render)
-      .catch(function(e){ alert(errText(e, "تعذر تحديث المرحلة")); });
-  }
 
-  function closeOrder(id){
-    var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
-    var work = prompt("الأعمال المنفذة (تظهر للعميل في سجل الصيانة):") || "";
-    var parts = prompt("قطع الغيار المستبدلة:") || "";
-    var total = prompt("إجمالي الفاتورة (جنيه):") || "";
-    var now = Date.now();
-    var st = o.stages.slice().sort(function(a,b){ return (Number(a.atMs)||0)-(Number(b.atMs)||0); });
-    st.push({ stage: "delivered", atMs: now });
-    var fields = {
-      status: { stringValue: "closed" }, approved: { booleanValue: true },
-      closedAtMs: { integerValue: String(now) }, workDone: { stringValue: work },
-      parts: { stringValue: parts }, total: { stringValue: total },
-      stages: stagePayload(st)
-    };
-    var mask = Object.keys(fields).map(function(k){ return "updateMask.fieldPaths="+k; }).join("&");
-    return fetch(BASE + "/work_orders/" + id + "?" + mask, { method:"PATCH",
-      headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
-      body: JSON.stringify({ fields: fields }) })
-      .then(function(r){ if(!r.ok) throw new Error("close "+r.status); return loadWorkOrders(); })
-      .then(render)
-      .catch(function(e){ alert(errText(e, "تعذر إغلاق الأمر")); });
-  }
 
-  function savePrices(id, btn){
-    var o = orders.filter(function(x){ return x.id === id; })[0]; if(!o) return;
-    var card = btn.closest(".card");
-    var priceIn = card ? card.querySelectorAll("input[data-price]") : [];
-    var labIn = card ? card.querySelectorAll("input[data-labour]") : [];
-    var list = (o.consumables || []).map(function(pp, i){
-      var pin = priceIn[i], lin = labIn[i];
-      var price = pin ? String(pin.value || "").trim() : "";
-      var labour = lin ? String(lin.value || "").trim() : "";
-      return { name: pp.name, unit: pp.unit, raw: pp.raw, needsQuote: !price, price: price, labour: labour };
-    });
-    var fields = { consumables: arr(list.map(function(pp){
-      var f = { name: { stringValue: pp.name }, unit: { stringValue: pp.unit }, needsQuote: { booleanValue: pp.needsQuote } };
-      if (pp.price) f.price = { stringValue: pp.price };
-      if (pp.labour) f.labour = { stringValue: pp.labour };
-      if (pp.raw) f.raw = { stringValue: pp.raw };
-      return f;
-    })) };
-    var mask = "updateMask.fieldPaths=consumables";
-    return fetch(BASE + "/work_orders/" + id + "?" + mask, { method:"PATCH",
-      headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
-      body: JSON.stringify({ fields: fields }) })
-      .then(function(r){ if(!r.ok) throw new Error("save "+r.status); return loadWorkOrders(); })
-      .then(render)
-      .catch(function(e){ alert(errText(e, "تعذر حفظ الأسعار")); });
-  }
 
   function markNoShow(id){
     var now = Date.now();
@@ -2127,23 +1280,6 @@
     if (bs){ boardStatus = bs.getAttribute("data-bstatus"); render(); return; }
     var b = e.target.closest("button[data-act]"); if(!b) return;
     var id = b.getAttribute("data-id"), act = b.getAttribute("data-act");
-    if (act === "claim"){
-      var label = b.textContent;
-      b.disabled = true; b.textContent = "…";
-      claimBooking(id)
-        .then(function(){ setTabs("workorders"); return loadWorkOrders(); })
-        .then(function(){ render(); loadBookings().then(function(){ if (filter === "queue") render(); }).catch(function(){}); })
-        .catch(function(e){
-          if (e && e.taken){
-            alert("سبقك مهندس تاني على الحجز ده. القايمة هتتحدّث.");
-            return refreshQuiet();
-          }
-          alert(errText(e, "تعذر استلام الحجز"));
-        })
-        .then(function(){ b.disabled = false; b.textContent = label; });
-      return;
-    }
-    if (act === "pdf"){ openOrderPdf(id); return; }
     if (act === "fbseen"){
       b.disabled = true;
       setFeedback(id, { status: { stringValue: "seen" } })
@@ -2166,12 +1302,7 @@
       return;
     }
     if (act === "setbbranch"){ setBookingBranch(id); return; }
-    if (act === "carhistory"){ openCarHistory(id); return; }
-    if (act === "dropoff"){ openDropoffEditor(id); return; }
     if (act === "editstaff"){ openStaffEditor(id); return; }
-    if (act === "assign"){ openAssign(id); return; }
-    if (act === "setbranch"){ setBranch(id); return; }
-    if (act === "arrival"){ logArrival(id); return; }
     if (act === "editpost"){ openPostEditor(id); return; }
     if (act === "togglepost"){
       var p = posts.filter(function(x){ return x.id === id; })[0];
@@ -2190,12 +1321,6 @@
         .then(renderPosts).catch(function(e){ alert(errText(e, "تعذر الحذف")); });
       return;
     }
-    if (act === "create_order"){ createOrder(id); return; }
-    if (act === "advance"){ advanceOrder(id, b.getAttribute("data-stage")); return; }
-    if (act === "close"){ closeOrder(id); return; }
-    if (act === "setno"){ setOrderNo(id); return; }
-    if (act === "estimate"){ openEstimateEditor(id); return; }
-    if (act === "saveprices"){ savePrices(id, b); return; }
     if (act === "delete"){
       if (!confirm("حذف الحجز نهائي؟")) return;
       fetch(BASE + "/bookings/" + id, { method:"DELETE", headers:{ Authorization:"Bearer "+token } })
@@ -2239,17 +1364,6 @@
     $("tabs").innerHTML = TABS_HTML;
     filter = "board";
   }
-  function engineerChrome(){
-    var h1 = document.querySelector("header h1"), sub = document.querySelector("header .sub");
-    if (h1) h1.textContent = "شاشة المهندس";
-    if (sub) {
-      var bn = ME.branchName || ((BRANCHES_LIST.filter(function(b){ return b.id === ME.branchId; })[0] || {}).name || "");
-      sub.textContent = "راشد جروب · " + (bn || "بدون فرع");
-    }
-    $("tabs").innerHTML = '<button data-filter="queue" aria-pressed="true">حجوزات فرعي</button>' +
-      '<button data-filter="workorders" aria-pressed="false">شغلي</button>';
-    filter = "queue";
-  }
   function showBoard(){
     $("login").style.display="none"; $("board").style.display="block"; $("logout").style.display="inline-block";
     $("list").innerHTML = '<div class="empty">جارٍ تحميل الحجوزات…</div>';
@@ -2264,13 +1378,7 @@
   function refreshQuiet(){
     return ensureToken()
       .then(function(){ return loadBookings(); })
-      .then(function(){
-        if (isEngineer() || filter === "workorders") return loadWorkOrders();
-      })
-      .then(function(){
-        var live = { new:1, accepted:1, declined:1, rescheduled:1, all:1, queue:1, workorders:1 };
-        if (live[filter]) render();
-      })
+      .then(function(){ render(); })
       .catch(function(){});
   }
   setInterval(function(){
