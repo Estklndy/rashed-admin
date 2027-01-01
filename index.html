@@ -27,8 +27,18 @@
   .chip.accepted{background:#ECFDF5;color:var(--green)}
   .chip.declined{background:#F1F5F9;color:var(--muted)}
   .chip.rescheduled{background:#FFFBEB;color:var(--amber)}
-  .actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
-  .actions button{flex:1;min-width:96px;font-family:inherit;font-size:13.5px;font-weight:700;border-radius:12px;border:1px solid var(--line);background:#fff;padding:10px 12px;color:var(--ink)}
+  .chip.came{background:#EFF6FF;color:#1D4ED8}
+  .chip.no_show{background:#F8FAFC;color:#64748B}
+  .boardbar{display:flex;flex-direction:column;gap:8px;margin:0 0 10px}
+  .chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;-webkit-overflow-scrolling:touch}
+  .chipbtn{border:1px solid var(--line);background:#fff;color:#334155;border-radius:999px;padding:7px 13px;font-size:12.5px;font-weight:700;white-space:nowrap;cursor:pointer;font-family:inherit}
+  .chipbtn.on{background:var(--navy);border-color:var(--navy);color:#fff}
+  .boardcount{font-size:12px;color:var(--muted)}
+  .branchhead{display:flex;align-items:center;gap:8px;margin:18px 2px 8px;font-weight:800;font-size:15px;color:var(--navy)}
+  .branchhead em{font-style:normal;background:#F1F5F9;color:#475569;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:700}
+  .branchhead a{margin-inline-start:auto;font-size:12.5px;font-weight:700;color:var(--red);text-decoration:none}
+  .actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:8px;margin-top:12px}
+  .actions button{width:100%;font-family:inherit;font-size:13.5px;font-weight:700;border-radius:12px;border:1px solid var(--line);background:#fff;padding:10px 12px;color:var(--ink)}
   .actions .ok{background:var(--green);border-color:var(--green);color:#fff}
   .actions .no{background:#fff;color:#B91C1C;border-color:#FCA5A5}
   .actions .alt{background:#FFFBEB;border-color:#FCD34D;color:#92400E}
@@ -103,12 +113,7 @@
 
   <div id="board" style="display:none">
     <div class="tabs" id="tabs">
-      <button data-filter="new" aria-pressed="true">جديد</button>
-      <button data-filter="accepted" aria-pressed="false">مقبول</button>
-      <button data-filter="rescheduled" aria-pressed="false">ميعاد بديل</button>
-      <button data-filter="declined" aria-pressed="false">مرفوض</button>
-      <button data-filter="all" aria-pressed="false">الكل</button>
-      <button data-filter="workorders" aria-pressed="false">أوامر الشغل</button>
+      <button data-filter="board" aria-pressed="true">الحجوزات</button>
       <button data-filter="posts" aria-pressed="false">المنشورات</button>
       <button data-filter="team" aria-pressed="false">الفريق</button>
       <button data-filter="services" aria-pressed="false">الخدمات</button>
@@ -149,7 +154,7 @@
   }
   var BASE = "https://firestore.googleapis.com/v1/projects/" + CFG.projectId + "/databases/" + encodeURIComponent(CFG.databaseId) + "/documents";
   var AUTH = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + CFG.apiKey;
-  var token = null, tokenAt = 0, refreshToken = null, rows = [], filter = "new", orders = [], staffEmail = "";
+  var token = null, tokenAt = 0, refreshToken = null, rows = [], filter = "board", orders = [], staffEmail = "";
   /* مين داخل: الدور والفرع من مستند الفريق. المهندس بيشوف شاشة المهندس،
      والإدارة بتشوف اللوحة زي ما هي. */
   var ME = { uid: "", email: "", role: "admin", branchId: "", branchName: "", name: "" };
@@ -869,9 +874,9 @@
   var staff = [];
   /* نفس فروع التطبيق بالحرف: المعرّف لازم يطابق اللي الحجز بيبعته */
   var BRANCHES_LIST = [
-    { id: "maadi", name: "فرع المعادي (الأوتوستراد)" },
-    { id: "nasr-city", name: "فرع مدينة نصر" },
-    { id: "sheikh-zayed", name: "فرع الشيخ زايد" }
+    { id: "maadi", name: "فرع المعادي (الأوتوستراد)", phone: "01006888826" },
+    { id: "nasr-city", name: "فرع مدينة نصر", phone: "01006888826" },
+    { id: "sheikh-zayed", name: "فرع الشيخ زايد", phone: "16618" }
   ];
   function loadStaff(){
     return fetch(BASE + "/staff?key=" + CFG.apiKey + "&pageSize=100", { headers: { Authorization: "Bearer " + token } })
@@ -1262,8 +1267,127 @@
     });
   }
 
+  /* ---------------- لوحة الكول سنتر ----------------
+     كل الحجوزات مقسومة على الفروع، وكل حجز ببياناته الكاملة.
+     الكول سنتر: يتصل بالفرع، يثبت الحجز، ويسجل إن العميل جه ولا لأ. */
+  var BOARD_STATUS = [
+    { key: "all", label: "الكل" },
+    { key: "new", label: "جديد" },
+    { key: "accepted", label: "مؤكد" },
+    { key: "came", label: "حضر" },
+    { key: "no_show", label: "لم يحضر" }
+  ];
+  var boardBranch = "all", boardStatus = "all";
+  function branchMeta(id){
+    for (var i=0;i<BRANCHES_LIST.length;i++) if (BRANCHES_LIST[i].id === id) return BRANCHES_LIST[i];
+    return { id: id || "", name: id ? ("فرع " + id) : "بدون فرع", phone: "" };
+  }
+  function boardStatusOf(r){
+    var st = r.status || "new";
+    if (st === "noshow") st = "no_show";
+    return st;
+  }
+  function boardRows(){
+    return rows.filter(function(r){
+      if (boardBranch !== "all" && (r.branchId || "") !== boardBranch) return false;
+      if (boardStatus !== "all" && boardStatusOf(r) !== boardStatus) return false;
+      return true;
+    }).sort(function(a,b){
+      var x = a.slotAtMs || Number(a.createdAtMs) || 0, y = b.slotAtMs || Number(b.createdAtMs) || 0;
+      return y - x;
+    });
+  }
+  function boardCard(r){
+    var st = boardStatusOf(r);
+    var chipText = {new:"جديد", accepted:"مؤكد", rescheduled:"ميعاد بديل", declined:"مرفوض", came:"حضر", no_show:"لم يحضر"}[st] || st;
+    var car = [r.brand, r.model].filter(Boolean).join(" ") || r.vehicle || "—";
+    var facts = [];
+    if (r.vehicleYear) facts.push("موديل " + r.vehicleYear);
+    if (r.chassis) facts.push("شاسيه " + r.chassis);
+    if (r.km) facts.push(r.km + " كم");
+    var maint = (r.maintenanceItems || []).map(function(m){ return m.name + (m.intervalKm ? " (كل " + m.intervalKm + " كم)" : ""); });
+    var earlier = rows.filter(function(x){ return x.phone && x.phone === r.phone; }).length - 1;
+    var br = branchMeta(r.branchId);
+    return '<div class="card">' +
+      '<div class="row"><div><div class="name">' + esc(r.name || "بدون اسم") + '</div>' +
+      '<div class="phone"><a href="tel:' + esc(r.phone) + '" style="color:inherit">' + esc(r.phone) + '</a>' +
+        (r.code ? ' · ' + esc(r.code) : '') + '</div></div>' +
+      '<span class="chip ' + esc(st) + '">' + esc(chipText) + '</span></div>' +
+      '<div class="meta">' +
+        '<div><b>' + esc(car) + '</b>' + (facts.length ? ' · ' + esc(facts.join(" · ")) : '') + '</div>' +
+        '<div>' + esc(r.service || "—") + '</div>' +
+        '<div>' + esc(fmtDate(r.date)) + (r.time ? ' · ' + esc(r.time) : "") + ' · ' + esc(br.name) + '</div>' +
+        (r.notes ? '<div>ملاحظات: ' + esc(r.notes) + '</div>' : "") +
+        (r.cameAtMs ? '<div style="color:#166534">سُجل حضوره ' + ts(r.cameAtMs) + (r.cameBy ? ' · ' + esc(r.cameBy) : '') + '</div>' : "") +
+        '<div style="color:#94a3b8">وصل الحجز ' + ago(r.createdAtMs) + '</div>' +
+      '</div>' +
+      (maint.length ? '<div class="parts"><div class="parts-h">بنود الصيانة المطلوبة</div>' +
+        maint.map(function(t){ return '<div class="part"><span>' + esc(t) + '</span></div>'; }).join("") + '</div>' : "") +
+      ((r.consumables && r.consumables.length) ? '<div class="parts"><div class="parts-h">مستهلكات طلبها العميل (' + r.consumables.length + ')</div>' +
+        r.consumables.map(function(p){ return '<div class="part"><span>' + esc(p.name) + '</span><em>' + esc(p.unit) + '</em></div>'; }).join("") + '</div>' : "") +
+      '<div class="actions">' +
+        (br.phone ? '<a class="btn" style="width:auto;padding:11px 14px;text-decoration:none;text-align:center;font-size:13.5px" href="tel:' + esc(br.phone) + '">اتصل بالفرع</a>' : "") +
+        (st !== "accepted" && st !== "came" ? '<button class="ok" data-act="accepted" data-id="' + esc(r.id) + '">تأكيد الحجز</button>' : "") +
+        (st !== "came" ? '<button class="ok" data-act="came" data-id="' + esc(r.id) + '">العميل جه</button>' : "") +
+        (st !== "came" && st !== "no_show" ? '<button class="no" data-act="noshow" data-id="' + esc(r.id) + '">لم يحضر</button>' : "") +
+        '<button class="alt" data-act="rescheduled" data-id="' + esc(r.id) + '">ميعاد بديل</button>' +
+        (st !== "declined" ? '<button class="no" data-act="declined" data-id="' + esc(r.id) + '">رفض</button>' : "") +
+        '<button class="alt" data-act="delete" data-id="' + esc(r.id) + '">حذف</button>' +
+      '</div>' +
+      (earlier > 0 ? '<div class="history">عميل متكرر · ' + earlier + ' حجز قبل كده</div>' : "") +
+    '</div>';
+  }
+  function renderBoard(){
+    var list = $("list");
+    var shown = boardRows();
+    var head = '<div class="boardbar">' +
+      '<div class="chips">' +
+        '<button class="chipbtn' + (boardBranch==="all"?" on":"") + '" data-branch="all">كل الفروع</button>' +
+        BRANCHES_LIST.map(function(b){ return '<button class="chipbtn' + (boardBranch===b.id?" on":"") + '" data-branch="' + esc(b.id) + '">' + esc(b.name.replace(/^فرع /,"")) + '</button>'; }).join("") +
+      '</div>' +
+      '<div class="chips">' +
+        BOARD_STATUS.map(function(x){ return '<button class="chipbtn' + (boardStatus===x.key?" on":"") + '" data-bstatus="' + esc(x.key) + '">' + esc(x.label) + '</button>'; }).join("") +
+      '</div>' +
+      '<div class="boardcount">' + shown.length + ' حجز</div>' +
+      '</div>';
+    if (!shown.length){ list.innerHTML = head + '<div class="empty">مفيش حجوزات في القسم ده.</div>'; return; }
+    var groups = [], byId = {};
+    shown.forEach(function(r){
+      var k = r.branchId || "";
+      if (!byId[k]) { byId[k] = { id: k, rows: [] }; groups.push(byId[k]); }
+      byId[k].rows.push(r);
+    });
+    groups.sort(function(a,b){ return b.rows.length - a.rows.length; });
+    list.innerHTML = head + groups.map(function(g){
+      var b = branchMeta(g.id);
+      return '<div class="branchhead"><span>' + esc(b.name) + '</span><em>' + g.rows.length + '</em>' +
+        (b.phone ? '<a href="tel:' + esc(b.phone) + '">اتصل بالفرع</a>' : '') + '</div>' +
+        g.rows.map(boardCard).join("");
+    }).join("");
+  }
+  /* تسجيل حضور العميل: الحجز نفسه + المستند اللي تطبيق العميل بيقرا منه. */
+  function markCame(id){
+    var now = Date.now();
+    var by = staffEmail || ME.email || "";
+    var mask = ["status","cameAtMs","cameBy"].map(function(f){ return "updateMask.fieldPaths=" + f; }).join("&");
+    return fetch(BASE + "/bookings/" + encodeURIComponent(id) + "?key=" + CFG.apiKey + "&" + mask, {
+      method:"PATCH", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
+      body: JSON.stringify({ fields: { status:{stringValue:"came"}, cameAtMs:{integerValue:String(now)}, cameBy:{stringValue:by} } })
+    }).then(function(res){ if(!res.ok) return res.text().then(function(t){ throw new Error("came " + res.status + " " + String(t).slice(0,120)); }); })
+      .then(function(){
+        return fetch(BASE + "/booking_status/" + encodeURIComponent(id) + "?key=" + CFG.apiKey + "&updateMask.fieldPaths=status", {
+          method:"PATCH", headers:{ "Content-Type":"application/json", Authorization:"Bearer "+token },
+          body: JSON.stringify({ fields: { status:{stringValue:"came"} } })
+        }).catch(function(){ return null; });
+      })
+      .then(function(){ return loadBookings(); })
+      .then(render)
+      .catch(function(err){ alert(errText(err, "تعذر تسجيل الحضور")); });
+  }
+
   function render(){
     var list = $("list");
+    if (filter === "board"){ renderBoard(); return; }
     if (filter === "queue"){ renderQueue(); return; }
     if (filter === "workorders"){ renderOrders(); return; }
     var shown = filter === "all" ? rows : rows.filter(function(r){ return r.status === filter; });
@@ -1988,17 +2112,19 @@
     var b = e.target.closest("button[data-filter]"); if(!b) return;
     filter = b.getAttribute("data-filter");
     Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function(x){ x.setAttribute("aria-pressed", String(x === b)); });
-    if (filter === "queue") { renderQueue(); refreshQuiet(); return; }
     if (filter === "services") { loadServices().then(renderServices).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل الخدمات: ' + esc(errText(err, "")) + '</div>'; }); return; }
     if (filter === "prices") { loadOverrides().then(function(){ renderPrices(); }).catch(function(err){ renderPrices(); alert(errText(err, "تعذر تحميل التعديلات")); }); return; }
     if (filter === "feedback") { loadFeedback().then(renderFeedback).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل التقييمات: ' + esc(errText(err, "")) + '</div>'; }); return; }
     if (filter === "team") { loadStaff().then(renderTeam).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل الفريق: ' + esc(errText(err, "")) + '</div>'; }); return; }
     if (filter === "posts") { loadPosts().then(renderPosts).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل المنشورات: ' + esc(errText(err, "")) + '</div>'; }); return; }
-    if (filter === "workorders") { loadWorkOrders().then(render).catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل أوامر الشغل: ' + esc(err.message) + '</div>'; }); return; }
     render();
   });
 
   $("list").addEventListener("click", function(e){
+    var br = e.target.closest("button[data-branch]");
+    if (br){ boardBranch = br.getAttribute("data-branch"); render(); return; }
+    var bs = e.target.closest("button[data-bstatus]");
+    if (bs){ boardStatus = bs.getAttribute("data-bstatus"); render(); return; }
     var b = e.target.closest("button[data-act]"); if(!b) return;
     var id = b.getAttribute("data-id"), act = b.getAttribute("data-act");
     if (act === "claim"){
@@ -2077,6 +2203,10 @@
         .then(render).catch(function(e){ alert(errText(e, "تعذر الحذف")); });
       return;
     }
+    if (act === "came"){
+      if (!confirm("تسجيل إن العميل جه الفرع؟")) return;
+      markCame(id); return;
+    }
     if (act === "noshow"){
       if (!confirm("تسجيل الحجز «لم يحضر — لاغي»؟ العميل عدّى وقت السماح.")) return;
       markNoShow(id); return;
@@ -2107,7 +2237,7 @@
     if (h1) h1.textContent = H1_TEXT;
     if (sub) sub.textContent = SUB_TEXT;
     $("tabs").innerHTML = TABS_HTML;
-    filter = "new";
+    filter = "board";
   }
   function engineerChrome(){
     var h1 = document.querySelector("header h1"), sub = document.querySelector("header .sub");
@@ -2122,16 +2252,9 @@
   }
   function showBoard(){
     $("login").style.display="none"; $("board").style.display="block"; $("logout").style.display="inline-block";
-    if (isEngineer()){
-      engineerChrome();
-      $("list").innerHTML = '<div class="empty">جارٍ تحميل حجوزات الفرع…</div>';
-      ensureToken().then(function(){ return Promise.all([loadBookings(), loadWorkOrders()]); })
-        .then(function(){ render(); })
-        .catch(function(err){ $("list").innerHTML = '<div class="empty">تعذر تحميل الحجوزات: ' + esc(errText(err, "")) + '</div>'; });
-      return;
-    }
-    loadBookings().then(render).catch(function(err){
-      $("list").innerHTML = '<div class="empty">تعذر تحميل الحجوزات: ' + esc(err.message) + '</div>';
+    $("list").innerHTML = '<div class="empty">جارٍ تحميل الحجوزات…</div>';
+    ensureToken().then(loadBookings).then(render).catch(function(err){
+      $("list").innerHTML = '<div class="empty">تعذر تحميل الحجوزات: ' + esc(errText(err, "")) + '</div>';
     });
   }
 
